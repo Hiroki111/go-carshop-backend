@@ -108,7 +108,8 @@ func TestRun_DeadLettersARecordThatCanNeverSucceed(t *testing.T) {
 // If the dead-letter topic can't take the record, the record must not be
 // committed: committing it would lose the event.
 func TestRun_DoesNotDropARecordWhenTheDeadLetterTopicIsDown(t *testing.T) {
-	f := setup(t, shortDelay)
+	const delay = 20 * time.Millisecond
+	f := setup(t, delay)
 	f.processor.SetHandler(failWith(processor.ErrPermanent))
 	f.dlq.FailPublishes(errBroker, errBroker)
 	f.source.Enqueue(record("event-1"))
@@ -125,7 +126,7 @@ func TestRun_DoesNotDropARecordWhenTheDeadLetterTopicIsDown(t *testing.T) {
 		"the record is committed only after it was dead-lettered")
 	require.Equal(t, []string{"event-1"}, f.dlq.PublishedRecordValues())
 	require.Equal(t, []string{"event-1"}, valuesOfRecords(f.source.Committed()))
-	require.GreaterOrEqual(t, elapsed, 2*shortDelay, "the consumer waits before each retry")
+	require.GreaterOrEqual(t, elapsed, 2*delay, "the consumer waits before each retry")
 }
 
 // A failed commit is not a reason to stop or to do the work again. A later
