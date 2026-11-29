@@ -43,7 +43,13 @@ func (j *journal) Entries() []string {
 }
 
 func (j *journal) Count(entry string) int {
-	return strings.Count("\n"+strings.Join(j.Entries(), "\n")+"\n", "\n"+entry+"\n")
+	n := 0
+	for _, e := range j.Entries() {
+		if e == entry {
+			n++
+		}
+	}
+	return n
 }
 
 // withPrefix returns the entries that start with prefix, in order.

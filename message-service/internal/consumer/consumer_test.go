@@ -122,6 +122,7 @@ func TestRun_DoesNotDropARecordWhenTheDeadLetterTopicIsDown(t *testing.T) {
 
 	entries := f.journal.Entries()
 	require.Equal(t, 2, f.journal.Count("dead-letter event-1 (failed)"))
+	require.Equal(t, 1, f.journal.Count("process event-1"), "a failed publish retries the publish, not the processing")
 	require.Less(t, indexOf(t, entries, "dead-letter event-1"), indexOf(t, entries, "commit event-1"),
 		"the record is committed only after it was dead-lettered")
 	require.Equal(t, []string{"event-1"}, f.dlq.PublishedRecordValues())

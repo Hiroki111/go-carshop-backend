@@ -48,25 +48,32 @@ func (c *Consumer) handle(ctx context.Context, record Record) {
 			return
 		}
 
-		if !errors.Is(processErr, processor.ErrPermanent) {
+		if errors.Is(processErr, processor.ErrPermanent) {
+			if c.publishDeadLetter(ctx, record, processErr) {
+				c.commitRecord(ctx, record)
+			}
+			return
+		}
+
+		if ctx.Err() == nil {
+			log.Printf("Processing a message (Key:%v) failed. Retrying... Err: %v\n", string(record.Key), processErr)
+		}
+		c.wait(ctx)
+	}
+}
+
+func (c *Consumer) publishDeadLetter(ctx context.Context, record Record, processErr error) bool {
+	for ctx.Err() == nil {
+		if dlqPublishErr := c.dlq.Publish(ctx, record.Key, record.Value, processErr.Error()); dlqPublishErr != nil {
 			if ctx.Err() == nil {
-				log.Printf("Processing a message (Key: %v) failed. Retrying... Err: %v\n", string(record.Key), processErr)
+				log.Printf("Publishing a dead-letter failed (Key:%v). Retrying... Err: %v\n", string(record.Key), dlqPublishErr)
 			}
 			c.wait(ctx)
 			continue
 		}
-
-		if ctx.Err() != nil {
-			return
-		}
-		if dlqPublishErr := c.dlq.Publish(ctx, record.Key, record.Value, processErr.Error()); dlqPublishErr != nil {
-			log.Printf("Publishing a dead-letter failed (Key:%v). Retrying... Err: %v\n", string(record.Key), dlqPublishErr)
-			c.wait(ctx)
-			continue
-		}
-		c.commitRecord(ctx, record)
-		return
+		return true
 	}
+	return false
 }
 
 func (c *Consumer) commitRecord(ctx context.Context, record Record) {
