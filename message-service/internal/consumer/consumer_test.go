@@ -204,3 +204,46 @@ func TestRun_LeavesARecordAloneWhenCancelledWhileProcessingIt(t *testing.T) {
 	require.Empty(t, f.dlq.Published())
 	require.Empty(t, f.source.Committed())
 }
+
+// Shutdown can begin while a record is being handled. The work is done by then,
+// so the commit must still go out; skipping it would only make the next run
+// receive the record again. The commit must not be cancelled with the rest, and
+// must not be able to hold up the shutdown forever either.
+func TestRun_CommitsARecordThatWasProcessedAsShutdownBegan(t *testing.T) {
+	f := setup(t, shortDelay)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f.processor.SetHandler(func(context.Context, string) error {
+		cancel() // shutdown begins while the record is being processed
+		return nil
+	})
+	f.source.Enqueue(record("event-1"))
+
+	runUntilReturn(t, ctx, f.consumer)
+
+	require.Equal(t, []string{"process event-1", "commit event-1"}, f.journal.Entries())
+	calls := f.source.CommitCalls()
+	require.Len(t, calls, 1)
+	require.NoError(t, calls[0].ctxErr, "the commit must not be cancelled by the shutdown")
+	require.True(t, calls[0].hasDeadline, "the commit must be bounded in time")
+}
+
+// The same holds for a record that was dead-lettered: if shutdown begins right
+// after the dead letter was published, the record must still be committed.
+// Otherwise the next run would dead-letter it a second time.
+func TestRun_CommitsADeadLetteredRecordWhenShutdownBeginsAfterThePublish(t *testing.T) {
+	f := setup(t, shortDelay)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f.processor.SetHandler(failWith(processor.ErrPermanent))
+	f.dlq.SetAfterPublish(cancel)
+	f.source.Enqueue(record("event-1"))
+
+	runUntilReturn(t, ctx, f.consumer)
+
+	require.Equal(t, []string{"process event-1", "dead-letter event-1", "commit event-1"}, f.journal.Entries())
+	calls := f.source.CommitCalls()
+	require.Len(t, calls, 1)
+	require.NoError(t, calls[0].ctxErr, "the commit must not be cancelled by the shutdown")
+	require.True(t, calls[0].hasDeadline, "the commit must be bounded in time")
+}

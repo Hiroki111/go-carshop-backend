@@ -87,11 +87,23 @@ func valuesOfRecords(records []consumer.Record) []string {
 type fakeSource struct {
 	journal *journal
 
-	mu         sync.Mutex
-	queue      []pollResult
-	commitErrs []error
-	polls      int
-	committed  []consumer.Record
+	mu          sync.Mutex
+	queue       []pollResult
+	commitErrs  []error
+	polls       int
+	committed   []consumer.Record
+	commitCalls []commitCall
+}
+
+// commitCall is what the consumer passed to Commit, as seen at the moment of
+// the call.
+type commitCall struct {
+	record consumer.Record
+	// ctxErr is the context's error at that moment: non-nil means the commit
+	// was told to give up already.
+	ctxErr error
+	// hasDeadline says whether the commit was bounded in time.
+	hasDeadline bool
 }
 
 type pollResult struct {
@@ -133,6 +145,13 @@ func (s *fakeSource) Committed() []consumer.Record {
 	return slices.Clone(s.committed)
 }
 
+// CommitCalls returns every call to Commit, failed or not.
+func (s *fakeSource) CommitCalls() []commitCall {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.commitCalls)
+}
+
 func (s *fakeSource) Poll(ctx context.Context) (consumer.Record, error) {
 	s.mu.Lock()
 	s.polls++
@@ -151,6 +170,9 @@ func (s *fakeSource) Poll(ctx context.Context) (consumer.Record, error) {
 func (s *fakeSource) Commit(ctx context.Context, r consumer.Record) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	_, hasDeadline := ctx.Deadline()
+	s.commitCalls = append(s.commitCalls, commitCall{record: r, ctxErr: ctx.Err(), hasDeadline: hasDeadline})
 
 	if len(s.commitErrs) > 0 {
 		err := s.commitErrs[0]
@@ -226,6 +248,16 @@ type fakeDeadLetterer struct {
 	mu        sync.Mutex
 	errs      []error
 	published []deadLetter
+	// afterPublish, if set, runs right after a publish succeeded.
+	afterPublish func()
+}
+
+// SetAfterPublish makes f run right after each successful publish. A test uses
+// it to cancel the consumer's context at exactly that moment.
+func (d *fakeDeadLetterer) SetAfterPublish(f func()) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.afterPublish = f
 }
 
 // FailPublishes makes the next publishes fail with the given errors, one error
@@ -256,10 +288,16 @@ func (d *fakeDeadLetterer) Publish(ctx context.Context, key, value []byte, reaso
 	}
 	d.published = append(d.published, deadLetter{key: key, value: value, reason: reason})
 	d.journal.add("dead-letter %s", value)
+	if d.afterPublish != nil {
+		d.afterPublish()
+	}
 	return nil
 }
 
 func (d *fakeDeadLetterer) PublishedRecordValues() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
 	values := make([]string, len(d.published))
 	for i, record := range d.published {
 		values[i] = string(record.value)
@@ -301,6 +339,22 @@ func (f *fixture) waitFor(t *testing.T, entry string, n int) {
 	require.Eventually(t, func() bool {
 		return f.journal.Count(entry) >= n
 	}, 2*time.Second, 5*time.Millisecond, "waiting for %q x%d; journal: %v", entry, n, f.journal.Entries())
+}
+
+// runUntilReturn runs the consumer on ctx and waits for Run to return, which it
+// has to do on its own: the test is expected to end ctx from inside a fake.
+func runUntilReturn(t *testing.T, ctx context.Context, c *consumer.Consumer) {
+	t.Helper()
+
+	done := make(chan error, 1)
+	go func() { done <- c.Run(ctx) }()
+
+	select {
+	case err := <-done:
+		require.NoError(t, err, "Run is expected to return nil when its context is cancelled")
+	case <-time.After(2 * time.Second):
+		t.Fatal("Run did not return after its context was cancelled")
+	}
 }
 
 // runInBackground starts the consumer. The returned stop function cancels it
