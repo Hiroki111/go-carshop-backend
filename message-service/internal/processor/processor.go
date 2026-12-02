@@ -70,6 +70,10 @@ func (p *Processor) Process(ctx context.Context, value []byte) error {
 	// duplicate email on redelivery. This can't be closed, because SMTP and the
 	// database share no transaction.
 	if err := p.mailer.Send(ctx, buildEmail(user, orderEvent)); err != nil {
+		if errors.Is(err, mailer.ErrRejected) {
+			return fmt.Errorf("%w: event %s: %w", ErrPermanent, orderEvent.EventID, err)
+		}
+
 		return fmt.Errorf("event %s: send email: %w", orderEvent.EventID, err)
 	}
 

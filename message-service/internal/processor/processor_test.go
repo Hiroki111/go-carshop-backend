@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 
+	"github.com/Hiroki111/go-carshop-backend/message-service/internal/mailer"
 	"github.com/Hiroki111/go-carshop-backend/message-service/internal/processor"
 	"github.com/stretchr/testify/require"
 )
@@ -148,4 +150,19 @@ func TestProcess_PermanentFailure(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The mail server said "no" for good (a mailbox that doesn't exist, say). Trying
+// again would get the same answer and hold up every event behind this one, so
+// the event is permanent, and leaves no trace.
+func TestProcess_TheMailServerRefusesTheMessage(t *testing.T) {
+	f := setup(t)
+	f.mailer.err = fmt.Errorf("smtp: no such mailbox: %w", mailer.ErrRejected)
+
+	err := f.processor.Process(context.Background(), encode(t, newEvent("event-1", eventConfirmed)))
+
+	require.ErrorIs(t, err, processor.ErrPermanent)
+	require.Len(t, f.users.calls, 1)
+	require.Empty(t, f.mailer.sent)
+	require.Empty(t, processedEventIDs(t, f.db))
 }
