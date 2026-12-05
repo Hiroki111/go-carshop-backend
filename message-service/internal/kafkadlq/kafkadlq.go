@@ -18,7 +18,7 @@ type Publisher struct {
 func New(brokers []string, topic string) (*Publisher, error) {
 	client, err := kgo.NewClient(
 		kgo.SeedBrokers(brokers...),
-		kgo.ClientID("message-service"),
+		kgo.ClientID("message-service-dlq"),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("create Kafka client: %w", err)
@@ -33,7 +33,7 @@ func (p *Publisher) Publish(ctx context.Context, key, value []byte, reason strin
 
 	record := &kgo.Record{
 		Topic:   p.topic,
-		Key:     []byte(key),
+		Key:     key,
 		Value:   value,
 		Headers: []kgo.RecordHeader{{Key: "reason", Value: []byte(reason)}},
 	}
