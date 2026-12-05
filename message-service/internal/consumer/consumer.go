@@ -93,6 +93,11 @@ func (c *Consumer) wait(ctx context.Context) {
 
 type Record struct {
 	Key, Value []byte
+	Topic      string
+	Partition  int32
+	Offset     int64
+	// Handle is whatever the Source needs to commit this record. The loop doesn't look inside.
+	Handle any
 }
 
 type Source interface {
