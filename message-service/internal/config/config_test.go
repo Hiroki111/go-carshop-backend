@@ -150,6 +150,30 @@ func TestLoad_RejectsAValueTheServiceCouldNotUse(t *testing.T) {
 	}
 }
 
+// A missing setting is reported even when another value is also wrong, so that
+// fixing the one the error names doesn't just reveal the next problem.
+func TestLoad_ReportsAMissingSettingEvenWhenAnotherValueIsInvalid(t *testing.T) {
+	settings := without(with(minimalSettings(), map[string]string{"USER_SERVICE_URL": "localhost:8082"}), "DB_HOST")
+
+	_, err := load(settings)
+
+	var missing *config.MissingError
+	require.ErrorAs(t, err, &missing)
+	require.Equal(t, []string{"DB_HOST"}, missing.Names)
+	require.NotErrorIs(t, err, config.ErrInvalid)
+}
+
+func TestLoad_ReportsEveryInvalidValueAtOnce(t *testing.T) {
+	_, err := load(with(minimalSettings(), map[string]string{
+		"USER_SERVICE_URL": "localhost:8082",
+		"SMTP_ADDR":        "localhost",
+	}))
+
+	require.ErrorIs(t, err, config.ErrInvalid)
+	require.ErrorContains(t, err, "USER_SERVICE_URL")
+	require.ErrorContains(t, err, "SMTP_ADDR")
+}
+
 func TestLoad_AcceptsTheUsualAddresses(t *testing.T) {
 	tests := []struct {
 		key   string

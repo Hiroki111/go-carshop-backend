@@ -68,6 +68,15 @@ func sanitizeDSN(dsn string) string {
 		return dsn[:valStart] + redacted
 	}
 
+	// Handle single-quoted password values
+	if dsn[valStart] == '\'' {
+		endQuote := strings.IndexByte(dsn[valStart+1:], '\'')
+		if endQuote != -1 {
+			valEnd := valStart + 1 + endQuote + 1
+			return dsn[:valStart] + "'" + redacted + "'" + dsn[valEnd:]
+		}
+	}
+
 	valEnd := valStart
 	for valEnd < len(dsn) && dsn[valEnd] != ' ' {
 		valEnd++
@@ -76,58 +85,57 @@ func sanitizeDSN(dsn string) string {
 	return dsn[:valStart] + redacted + dsn[valEnd:]
 }
 
-type mapDBEnvKeyToDSNKey struct {
-	DBEnvKey, DSNKey, defaultValue string
-	required                       bool
+type dbSetting struct {
+	dbEnvKey, dsnKey, fallback string
+	required                   bool
+}
+
+type setting struct {
+	key      string
+	dest     *string
+	fallback string
+	required bool
 }
 
 func Load(lookup func(key string) (string, bool)) (Config, error) {
-	var config Config
+	var cfg Config
 	var missingError MissingError
+	var invalidValues []string
 
 	value, _ := lookup("KAFKA_BROKERS")
-	value = strings.TrimSpace(value)
 	for _, broker := range strings.Split(value, ",") {
-		trimedBroker := strings.TrimSpace(broker)
-		if trimedBroker != "" {
-			config.KafkaBrokers = append(config.KafkaBrokers, trimedBroker)
+		trimmedBroker := strings.TrimSpace(broker)
+		if trimmedBroker != "" {
+			cfg.KafkaBrokers = append(cfg.KafkaBrokers, trimmedBroker)
 		}
 	}
-	if len(config.KafkaBrokers) == 0 {
+	if len(cfg.KafkaBrokers) == 0 {
 		missingError.Names = append(missingError.Names, "KAFKA_BROKERS")
 	}
 
-	keyMaps := []mapDBEnvKeyToDSNKey{
-		{DBEnvKey: "DB_HOST", DSNKey: "host", required: true},
-		{DBEnvKey: "DB_USER", DSNKey: "user", required: true},
-		{DBEnvKey: "DB_PASSWORD", DSNKey: "password", required: true},
-		{DBEnvKey: "DB_NAME", DSNKey: "dbname", required: true},
-		{DBEnvKey: "DB_PORT", DSNKey: "port", required: true},
-		{DBEnvKey: "DB_SSLMODE", DSNKey: "sslmode", defaultValue: "disable"},
-		{DBEnvKey: "DB_TIMEZONE", DSNKey: "TimeZone", defaultValue: "UTC"},
+	dbSettings := []dbSetting{
+		{dbEnvKey: "DB_HOST", dsnKey: "host", required: true},
+		{dbEnvKey: "DB_USER", dsnKey: "user", required: true},
+		{dbEnvKey: "DB_PASSWORD", dsnKey: "password", required: true},
+		{dbEnvKey: "DB_NAME", dsnKey: "dbname", required: true},
+		{dbEnvKey: "DB_PORT", dsnKey: "port", required: true},
+		{dbEnvKey: "DB_SSLMODE", dsnKey: "sslmode", fallback: "disable"},
+		{dbEnvKey: "DB_TIMEZONE", dsnKey: "TimeZone", fallback: "UTC"},
 	}
-	dbSettings := make([]string, 0)
-	for _, keyMap := range keyMaps {
-		value, _ := lookup(keyMap.DBEnvKey)
+	dsnValues := make([]string, 0)
+	for _, s := range dbSettings {
+		value, _ := lookup(s.dbEnvKey)
 		value = strings.TrimSpace(value)
-		if keyMap.required && value == "" {
-			missingError.Names = append(missingError.Names, keyMap.DBEnvKey)
+		if s.required && value == "" {
+			missingError.Names = append(missingError.Names, s.dbEnvKey)
 			continue
 		}
-		if !keyMap.required && value == "" {
-			value = keyMap.defaultValue
+		if value == "" {
+			value = s.fallback
 		}
-		dbSettings = append(dbSettings, keyMap.DSNKey+"="+value)
+		dsnValues = append(dsnValues, s.dsnKey+"="+value)
 	}
-
-	var sb strings.Builder
-	for i, dbSetting := range dbSettings {
-		sb.WriteString(dbSetting)
-		if i < len(dbSettings)-1 {
-			sb.WriteString(" ")
-		}
-	}
-	config.DatabaseDSN = sb.String()
+	cfg.DatabaseDSN = strings.Join(dsnValues, " ")
 
 	value, _ = lookup("USER_SERVICE_URL")
 	value = strings.TrimSpace(value)
@@ -135,29 +143,33 @@ func Load(lookup func(key string) (string, bool)) (Config, error) {
 		value = value[:len(value)-1]
 	}
 
-	parsedUrl, parsingErr := url.Parse(value)
 	if value == "" {
 		missingError.Names = append(missingError.Names, "USER_SERVICE_URL")
-	} else if parsingErr != nil || parsedUrl.Host == "" || (parsedUrl.Scheme != "http" && parsedUrl.Scheme != "https") {
-		return Config{}, fmt.Errorf("%w: USER_SERVICE_URL must be an http(s) URL, got %q", ErrInvalid, value)
+	} else if !isHTTPURL(value) {
+		invalidValues = append(invalidValues, fmt.Sprintf("USER_SERVICE_URL must be an http(s) URL, got %q", value))
 	} else {
-		config.UserServiceURL = value
+		cfg.UserServiceURL = value
 	}
 
-	value, _ = lookup("OAUTH_CLIENT_ID")
-	value = strings.TrimSpace(value)
-	if value == "" {
-		missingError.Names = append(missingError.Names, "OAUTH_CLIENT_ID")
-	} else {
-		config.OAuthClientID = value
+	settings := []setting{
+		{key: "OAUTH_CLIENT_ID", dest: &cfg.OAuthClientID, required: true},
+		{key: "OAUTH_CLIENT_SECRET", dest: &cfg.OAuthClientSecret, required: true},
+		{key: "MAIL_FROM", dest: &cfg.MailFrom, required: true},
+		{key: "KAFKA_TOPIC", dest: &cfg.OrdersTopic, fallback: "orders"},
+		{key: "KAFKA_DLQ_TOPIC", dest: &cfg.DeadLetterTopic, fallback: "orders.dlq"},
+		{key: "KAFKA_GROUP_ID", dest: &cfg.ConsumerGroup, fallback: "message-service"},
 	}
-
-	value, _ = lookup("OAUTH_CLIENT_SECRET")
-	value = strings.TrimSpace(value)
-	if value == "" {
-		missingError.Names = append(missingError.Names, "OAUTH_CLIENT_SECRET")
-	} else {
-		config.OAuthClientSecret = value
+	for _, s := range settings {
+		value, _ = lookup(s.key)
+		value = strings.TrimSpace(value)
+		if value == "" {
+			if s.required {
+				missingError.Names = append(missingError.Names, s.key)
+				continue
+			}
+			value = s.fallback
+		}
+		*s.dest = value
 	}
 
 	value, _ = lookup("SMTP_ADDR")
@@ -166,44 +178,23 @@ func Load(lookup func(key string) (string, bool)) (Config, error) {
 	if value == "" {
 		missingError.Names = append(missingError.Names, "SMTP_ADDR")
 	} else if err != nil || host == "" || port == "" {
-		return Config{}, fmt.Errorf("%w: SMTP_ADDR must contain a host and a port, got %q", ErrInvalid, value)
+		invalidValues = append(invalidValues, fmt.Sprintf("SMTP_ADDR must contain a host and a port, got %q", value))
 	} else {
-		config.SMTPAddr = value
+		cfg.SMTPAddr = value
 	}
-
-	value, _ = lookup("MAIL_FROM")
-	value = strings.TrimSpace(value)
-	if value == "" {
-		missingError.Names = append(missingError.Names, "MAIL_FROM")
-	} else {
-		config.MailFrom = value
-	}
-
-	value, _ = lookup("KAFKA_TOPIC")
-	value = strings.TrimSpace(value)
-	if value == "" {
-		value = "orders"
-	}
-	config.OrdersTopic = value
-
-	value, _ = lookup("KAFKA_DLQ_TOPIC")
-	value = strings.TrimSpace(value)
-	if value == "" {
-		value = "orders.dlq"
-	}
-	config.DeadLetterTopic = value
-
-	value, _ = lookup("KAFKA_GROUP_ID")
-	value = strings.TrimSpace(value)
-	if value == "" {
-		value = "message-service"
-	}
-	config.ConsumerGroup = value
 
 	if len(missingError.Names) != 0 {
-		return Config{}, fmt.Errorf("%w", &missingError)
+		return Config{}, &missingError
 	}
-	return config, nil
+	if len(invalidValues) != 0 {
+		return Config{}, fmt.Errorf("%w: %s", ErrInvalid, strings.Join(invalidValues, "; "))
+	}
+	return cfg, nil
+}
+
+func isHTTPURL(urlString string) bool {
+	parsedURL, parsingErr := url.Parse(urlString)
+	return parsingErr == nil && parsedURL.Host != "" && (parsedURL.Scheme == "http" || parsedURL.Scheme == "https")
 }
 
 var ErrInvalid = errors.New("invalid value")
@@ -211,5 +202,5 @@ var ErrInvalid = errors.New("invalid value")
 type MissingError struct{ Names []string }
 
 func (e *MissingError) Error() string {
-	return strings.Join(e.Names, ", ")
+	return fmt.Sprintf("missing settings: %s", strings.Join(e.Names, ", "))
 }
