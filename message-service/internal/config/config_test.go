@@ -1,6 +1,7 @@
 package config_test
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -80,6 +81,7 @@ func TestLoad_ReportsAMissingSetting(t *testing.T) {
 			var missing *config.MissingError
 			require.ErrorAs(t, err, &missing)
 			require.Equal(t, []string{key}, missing.Names)
+			require.NotErrorIs(t, err, config.ErrInvalid, "a setting that is absent is not one with a bad value")
 		})
 	}
 }
@@ -94,6 +96,7 @@ func TestLoad_ReportsEveryMissingSettingAtOnce(t *testing.T) {
 	want := slices.Clone(requiredSettings)
 	slices.Sort(want)
 	require.Equal(t, want, sortedNames(missing))
+	require.NotErrorIs(t, err, config.ErrInvalid, "settings that are absent are not settings with a bad value")
 }
 
 func TestLoad_ASettingThatIsSetButEmptyIsMissing(t *testing.T) {
@@ -116,6 +119,7 @@ func TestLoad_ASettingThatIsSetButEmptyIsMissing(t *testing.T) {
 			var missing *config.MissingError
 			require.ErrorAs(t, err, &missing)
 			require.Equal(t, []string{test.key}, missing.Names)
+			require.NotErrorIs(t, err, config.ErrInvalid)
 		})
 	}
 }
@@ -140,6 +144,8 @@ func TestLoad_RejectsAValueTheServiceCouldNotUse(t *testing.T) {
 			_, err := load(with(minimalSettings(), map[string]string{test.key: test.value}))
 
 			require.ErrorIs(t, err, config.ErrInvalid)
+			var missing *config.MissingError
+			require.False(t, errors.As(err, &missing), "a setting that is set is not missing: %v", err)
 		})
 	}
 }
