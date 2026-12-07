@@ -137,7 +137,7 @@ func Load(lookup func(key string) (string, bool)) (Config, error) {
 	if value == "" {
 		missingError.Names = append(missingError.Names, "USER_SERVICE_URL")
 	} else if !strings.HasPrefix(value, "http://") && !strings.HasPrefix(value, "https://") {
-		return config, fmt.Errorf("%w: USER_SERVICE_URL must be an http(s) URL, got %q", ErrInvalid, value)
+		return Config{}, fmt.Errorf("%w: USER_SERVICE_URL must be an http(s) URL, got %q", ErrInvalid, value)
 	} else {
 		config.UserServiceURL = value
 	}
@@ -164,7 +164,7 @@ func Load(lookup func(key string) (string, bool)) (Config, error) {
 	if value == "" {
 		missingError.Names = append(missingError.Names, "SMTP_ADDR")
 	} else if err != nil || host == "" || port == "" {
-		return config, fmt.Errorf("%w: SMTP_ADDR must contain a host and a port, got %q", ErrInvalid, value)
+		return Config{}, fmt.Errorf("%w: SMTP_ADDR must contain a host and a port, got %q", ErrInvalid, value)
 	} else {
 		config.SMTPAddr = value
 	}
@@ -199,7 +199,7 @@ func Load(lookup func(key string) (string, bool)) (Config, error) {
 	config.ConsumerGroup = value
 
 	if len(missingError.Names) != 0 {
-		return config, fmt.Errorf("%w", &missingError)
+		return Config{}, fmt.Errorf("%w", &missingError)
 	}
 	return config, nil
 }
