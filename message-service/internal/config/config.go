@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"strings"
 )
 
@@ -134,9 +135,10 @@ func Load(lookup func(key string) (string, bool)) (Config, error) {
 		value = value[:len(value)-1]
 	}
 
+	parsedUrl, parsingErr := url.Parse(value)
 	if value == "" {
 		missingError.Names = append(missingError.Names, "USER_SERVICE_URL")
-	} else if !strings.HasPrefix(value, "http://") && !strings.HasPrefix(value, "https://") {
+	} else if parsingErr != nil || parsedUrl.Host == "" || (parsedUrl.Scheme != "http" && parsedUrl.Scheme != "https") {
 		return Config{}, fmt.Errorf("%w: USER_SERVICE_URL must be an http(s) URL, got %q", ErrInvalid, value)
 	} else {
 		config.UserServiceURL = value
