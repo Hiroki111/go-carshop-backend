@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"os"
 	"os/signal"
@@ -26,14 +27,14 @@ func main() {
 	if err := run(); err != nil {
 		log.Fatal(err)
 	}
-	log.Println("Shutting down server...")
+	log.Println("message-service stopped")
 }
 
 func run() error {
 	_ = godotenv.Load()
 	cfg, err := config.Load(os.LookupEnv)
 	if err != nil {
-		return err
+		return fmt.Errorf("load config: %w", err)
 	}
 	log.Printf("starting with config: %v", cfg)
 
@@ -42,9 +43,9 @@ func run() error {
 
 	db, err := gorm.Open(postgres.Open(cfg.DatabaseDSN), &gorm.Config{TranslateError: true})
 	if err != nil {
-		return err
+		return fmt.Errorf("open database connection: %w", err)
 	}
-	go func() {
+	defer func() {
 		if sqlDB, err := db.DB(); err == nil && sqlDB != nil {
 			log.Println("Closing database connection...")
 			_ = sqlDB.Close()
@@ -53,7 +54,7 @@ func run() error {
 
 	repo := repository.NewRepository(db)
 	if err := repo.Migrate(); err != nil {
-		log.Fatal(err)
+		return fmt.Errorf("migrate database: %w", err)
 	}
 
 	tokens, err := serviceauth.NewClientCredentials(serviceauth.Config{
@@ -63,7 +64,7 @@ func run() error {
 		Scopes:       []string{"users:read"},
 	})
 	if err != nil {
-		return err
+		return fmt.Errorf("set up client credentials: %w", err)
 	}
 
 	users := userclient.NewHTTPUserClient(cfg.UserServiceURL, tokens)
@@ -74,13 +75,13 @@ func run() error {
 
 	dlq, err := kafkadlq.New(cfg.KafkaBrokers, cfg.DeadLetterTopic)
 	if err != nil {
-		return err
+		return fmt.Errorf("open kafka DLQ publisher: %w", err)
 	}
 	defer dlq.Close()
 
 	src, err := kafkasource.New(cfg.KafkaBrokers, cfg.ConsumerGroup, cfg.OrdersTopic)
 	if err != nil {
-		return err
+		return fmt.Errorf("open kafka source consumer: %w", err)
 	}
 	defer src.Close()
 
