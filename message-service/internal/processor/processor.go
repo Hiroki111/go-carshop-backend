@@ -62,6 +62,9 @@ func (p *Processor) Process(ctx context.Context, value []byte) error {
 	if errors.Is(err, userclient.ErrUserNotFound) {
 		return fmt.Errorf("%w: event %s: %w", ErrPermanent, orderEvent.EventID, err)
 	}
+	if errors.Is(err, userclient.ErrRejected) {
+		return fmt.Errorf("%w: event %s: %w", ErrPermanent, orderEvent.EventID, err)
+	}
 	if err != nil {
 		return fmt.Errorf("event %s: get user %d: %w", orderEvent.EventID, orderEvent.UserID, err)
 	}

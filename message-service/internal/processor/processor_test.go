@@ -9,6 +9,7 @@ import (
 
 	"github.com/Hiroki111/go-carshop-backend/message-service/internal/mailer"
 	"github.com/Hiroki111/go-carshop-backend/message-service/internal/processor"
+	"github.com/Hiroki111/go-carshop-backend/message-service/internal/userclient"
 	"github.com/stretchr/testify/require"
 )
 
@@ -162,6 +163,22 @@ func TestProcess_TheMailServerRefusesTheMessage(t *testing.T) {
 	err := f.processor.Process(context.Background(), encode(t, newEvent("event-1", eventConfirmed)))
 
 	require.ErrorIs(t, err, processor.ErrPermanent)
+	require.Len(t, f.users.calls, 1)
+	require.Empty(t, f.mailer.sent)
+	require.Empty(t, processedEventIDs(t, f.db))
+}
+
+// user-service said that the request itself is wrong (an impossible user ID, say).
+// Asking again would get the same answer and hold up every event behind this one,
+// so the event is permanent, and leaves no trace.
+func TestProcess_UserServiceRejectsTheUserID(t *testing.T) {
+	f := setup(t)
+	f.users.err = fmt.Errorf("userclient: unexpected status code 400: %w", userclient.ErrRejected)
+
+	err := f.processor.Process(context.Background(), encode(t, newEvent("event-1", eventConfirmed)))
+
+	require.ErrorIs(t, err, processor.ErrPermanent)
+	require.ErrorContains(t, err, "event-1", "the dead-letter reason says which event it is about")
 	require.Len(t, f.users.calls, 1)
 	require.Empty(t, f.mailer.sent)
 	require.Empty(t, processedEventIDs(t, f.db))

@@ -51,9 +51,10 @@ func TestGetUser_MapsUserServiceAnswers(t *testing.T) {
 		expectedErr error // nil means an unknown error
 	}{
 		{name: "not found is a definite answer", status: http.StatusNotFound, expectedErr: userclient.ErrUserNotFound},
-		{name: "bad request is not a statement about the user", status: http.StatusBadRequest},
+		{name: "bad request is a definite answer", status: http.StatusBadRequest, expectedErr: userclient.ErrRejected},
 		{name: "unauthorized is not a statement about the user", status: http.StatusUnauthorized},
 		{name: "forbidden is not a statement about the user", status: http.StatusForbidden},
+		{name: "too many requests is not a statement about the user", status: http.StatusTooManyRequests},
 		{name: "server error is not a statement about the user", status: http.StatusInternalServerError},
 		{name: "service unavailable is not a statement about the user", status: http.StatusServiceUnavailable},
 	}
@@ -66,12 +67,13 @@ func TestGetUser_MapsUserServiceAnswers(t *testing.T) {
 			_, err := client.GetUser(context.Background(), 7)
 
 			require.Error(t, err)
-			if test.expectedErr != nil {
-				require.ErrorIs(t, err, test.expectedErr)
-				return
+			for _, sentinel := range []error{userclient.ErrRejected, userclient.ErrUserNotFound} {
+				if sentinel == test.expectedErr {
+					require.ErrorIs(t, err, sentinel)
+				} else {
+					require.NotErrorIs(t, err, sentinel, "must not be mistaken for an error that is considered a permanent error")
+				}
 			}
-
-			require.False(t, errors.Is(err, userclient.ErrUserNotFound), "must not be mistaken for a definite answer")
 		})
 	}
 }

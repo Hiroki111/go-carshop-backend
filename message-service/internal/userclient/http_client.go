@@ -47,6 +47,10 @@ func (c *HTTPUserClient) GetUser(ctx context.Context, id uint) (User, error) {
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusBadRequest {
+		return User{}, fmt.Errorf("userclient: user-service rejected the request for user %d (status 400): %w", id, ErrRejected)
+	}
+
 	if resp.StatusCode == http.StatusNotFound {
 		return User{}, ErrUserNotFound
 	}
