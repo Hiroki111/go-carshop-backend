@@ -4,19 +4,23 @@ import "time"
 
 func ExponentialBackoff(initial, max time.Duration) func(attempt int) time.Duration {
 	callback := func(attempt int) time.Duration {
+		if initial <= 0 {
+			return 0
+		}
 		if max < initial {
 			return initial
 		}
 
-		time := initial
-		for time <= max && attempt > 0 {
-			time *= 2
+		delay := initial
+		for attempt > 0 {
+			if delay > max/2 {
+				return max
+			}
+			delay *= 2
 			attempt--
 		}
-		if time > max {
-			return max
-		}
-		return time
+
+		return delay
 	}
 
 	return callback

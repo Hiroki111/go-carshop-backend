@@ -124,4 +124,6 @@ type Processor interface {
 	Process(ctx context.Context, value []byte) error
 }
 
-type Config struct{ Backoff func(int) time.Duration }
+type Config struct {
+	Backoff func(attempt int) time.Duration
+}

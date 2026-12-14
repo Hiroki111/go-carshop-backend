@@ -68,3 +68,34 @@ func TestExponentialBackoff_AMaximumBelowTheInitialDelayMeansNoGrowth(t *testing
 		})
 	}
 }
+
+func TestExponentialBackoff_NegativeDelay(t *testing.T) {
+	backoff := consumer.ExponentialBackoff(-1*time.Second, math.MaxInt64)
+
+	require.Equal(t,
+		[]time.Duration{0, 0, 0},
+		delays(backoff, 0, 1, 2))
+}
+
+func TestExponentialBackoff_ZeroDelay(t *testing.T) {
+	backoff := consumer.ExponentialBackoff(0, math.MaxInt64)
+
+	require.Equal(t,
+		[]time.Duration{0, 0, 0},
+		delays(backoff, 0, 1, 2))
+}
+
+// With a maximum close to the largest Duration, the doubling itself can run past
+// it before the cap is looked at, and a wrapped delay is zero or negative. Here
+// the maximum is far above anything that could be reached by doubling slowly,
+// so it is the number of attempts that gets the delay there.
+func TestExponentialBackoff_AHugeMaximumDoesNotOverflow(t *testing.T) {
+	backoff := consumer.ExponentialBackoff(5*time.Second, math.MaxInt64)
+
+	require.Equal(t,
+		[]time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second},
+		delays(backoff, 0, 1, 2))
+	require.Equal(t,
+		[]time.Duration{math.MaxInt64, math.MaxInt64, math.MaxInt64},
+		delays(backoff, 62, 100, 1000))
+}
