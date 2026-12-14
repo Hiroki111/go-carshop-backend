@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Hiroki111/go-carshop-backend/message-service/internal/consumer"
 	"github.com/Hiroki111/go-carshop-backend/message-service/internal/processor"
 	"github.com/stretchr/testify/require"
 )
@@ -247,4 +248,102 @@ func TestRun_CommitsADeadLetteredRecordWhenShutdownBeginsAfterThePublish(t *test
 	require.Len(t, calls, 1)
 	require.NoError(t, calls[0].ctxErr, "the commit must not be cancelled by the shutdown")
 	require.True(t, calls[0].hasDeadline, "the commit must be bounded in time")
+}
+
+// The delay between retries grows while the same thing keeps failing, so that a
+// dependency that is down is not asked every few seconds for an hour. The
+// consumer doesn't work out the delay: it counts the failures in a row and asks
+// Config.Backoff, so these tests look at the numbers it asks with.
+
+func TestRun_BacksOffWhileARecordKeepsFailing(t *testing.T) {
+	delays := &backoffLog{}
+	f := setupWithConfig(t, consumer.Config{Backoff: delays.Delay})
+	f.processor.SetHandler(results(errTransient, errTransient, errTransient))
+	f.source.Enqueue(record("event-1"))
+	stop := runInBackground(t, f.consumer)
+
+	f.waitFor(t, "commit event-1", 1)
+	attempts := delays.Attempts() // before stop: ending the consumer may ask the policy once more
+	stop()
+
+	require.Equal(t, []int{0, 1, 2}, attempts,
+		"one wait before each of the three retries, each after a longer run of failures")
+}
+
+func TestRun_StartsBackingOffAgainForTheNextRecord(t *testing.T) {
+	delays := &backoffLog{}
+	f := setupWithConfig(t, consumer.Config{Backoff: delays.Delay})
+	// event-1 fails twice, then goes through; event-2 fails once, then goes through.
+	f.processor.SetHandler(results(errTransient, errTransient, nil, errTransient))
+	f.source.Enqueue(record("event-1"), record("event-2"))
+	stop := runInBackground(t, f.consumer)
+
+	f.waitFor(t, "commit event-2", 1)
+	attempts := delays.Attempts() // before stop: ending the consumer may ask the policy once more
+	stop()
+
+	require.Equal(t, []int{0, 1, 0}, attempts,
+		"a record that succeeds ends the run of failures: the next record starts from the shortest wait")
+}
+
+func TestRun_BacksOffWhileTheDeadLetterTopicIsDown(t *testing.T) {
+	delays := &backoffLog{}
+	f := setupWithConfig(t, consumer.Config{Backoff: delays.Delay})
+	f.processor.SetHandler(failWith(processor.ErrPermanent))
+	f.dlq.FailPublishes(errBroker, errBroker, errBroker)
+	f.source.Enqueue(record("event-1"))
+	stop := runInBackground(t, f.consumer)
+
+	f.waitFor(t, "commit event-1", 1)
+	attempts := delays.Attempts() // before stop: ending the consumer may ask the policy once more
+	stop()
+
+	require.Equal(t, []int{0, 1, 2}, attempts)
+}
+
+func TestRun_BacksOffWhilePollingKeepsFailing(t *testing.T) {
+	delays := &backoffLog{}
+	f := setupWithConfig(t, consumer.Config{Backoff: delays.Delay})
+	f.source.EnqueueError(errBroker)
+	f.source.EnqueueError(errBroker)
+	f.source.EnqueueError(errBroker)
+	f.source.Enqueue(record("event-1"))
+	stop := runInBackground(t, f.consumer)
+
+	f.waitFor(t, "commit event-1", 1)
+	attempts := delays.Attempts() // before stop: ending the consumer may ask the policy once more
+	stop()
+
+	require.Equal(t, []int{0, 1, 2}, attempts)
+}
+
+func TestRun_APollThatWorksEndsTheRunOfFailures(t *testing.T) {
+	delays := &backoffLog{}
+	f := setupWithConfig(t, consumer.Config{Backoff: delays.Delay})
+	f.source.EnqueueError(errBroker)
+	f.source.Enqueue(record("event-1"))
+	f.source.EnqueueError(errBroker)
+	f.source.Enqueue(record("event-2"))
+	stop := runInBackground(t, f.consumer)
+
+	f.waitFor(t, "commit event-2", 1)
+	attempts := delays.Attempts() // before stop: ending the consumer may ask the policy once more
+	stop()
+
+	require.Equal(t, []int{0, 0}, attempts,
+		"the second outage starts from the shortest wait, as the first poll in between worked")
+}
+
+// A consumer built without a delay policy retries at once, as one with a delay
+// of zero would, and doesn't crash on its first failure.
+func TestRun_WithoutABackoffRetriesAtOnce(t *testing.T) {
+	f := setupWithConfig(t, consumer.Config{})
+	f.processor.SetHandler(results(errTransient))
+	f.source.Enqueue(record("event-1"))
+	stop := runInBackground(t, f.consumer)
+
+	f.waitFor(t, "commit event-1", 1)
+	stop()
+
+	require.Equal(t, []string{"process event-1", "process event-1", "commit event-1"}, f.journal.Entries())
 }

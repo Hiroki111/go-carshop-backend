@@ -85,7 +85,10 @@ func run() error {
 	}
 	defer src.Close()
 
-	c := consumer.New(src, proc, dlq, consumer.Config{RetryDelay: 5 * time.Second})
+	c := consumer.New(
+		src, proc, dlq,
+		consumer.Config{Backoff: consumer.ExponentialBackoff(5*time.Second, time.Minute)},
+	)
 	log.Println("running")
 
 	return c.Run(ctx)

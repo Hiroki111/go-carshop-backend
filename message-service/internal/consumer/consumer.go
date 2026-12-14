@@ -26,21 +26,25 @@ func New(src Source, proc Processor, dlq DeadLetterer, cfg Config) *Consumer {
 }
 
 func (c *Consumer) Run(ctx context.Context) error {
+	attempt := 0
 	for ctx.Err() == nil {
 		record, err := c.src.Poll(ctx)
 		if err != nil {
 			if ctx.Err() == nil {
 				log.Printf("Polling a message failed. Retrying... Err: %v\n", err)
 			}
-			c.wait(ctx)
+			c.wait(ctx, attempt)
+			attempt++
 			continue
 		}
 		c.handle(ctx, record)
+		attempt = 0
 	}
 	return nil
 }
 
 func (c *Consumer) handle(ctx context.Context, record Record) {
+	attempt := 0
 	for ctx.Err() == nil {
 		processErr := c.proc.Process(ctx, record.Value)
 		if processErr == nil {
@@ -58,17 +62,20 @@ func (c *Consumer) handle(ctx context.Context, record Record) {
 		if ctx.Err() == nil {
 			log.Printf("Processing a message (Key:%v) failed. Retrying... Err: %v\n", string(record.Key), processErr)
 		}
-		c.wait(ctx)
+		c.wait(ctx, attempt)
+		attempt++
 	}
 }
 
 func (c *Consumer) publishDeadLetter(ctx context.Context, record Record, processErr error) bool {
+	attempt := 0
 	for ctx.Err() == nil {
 		if dlqPublishErr := c.dlq.Publish(ctx, record.Key, record.Value, processErr.Error()); dlqPublishErr != nil {
 			if ctx.Err() == nil {
 				log.Printf("Publishing a dead-letter failed (Key:%v). Retrying... Err: %v\n", string(record.Key), dlqPublishErr)
 			}
-			c.wait(ctx)
+			c.wait(ctx, attempt)
+			attempt++
 			continue
 		}
 		return true
@@ -84,9 +91,13 @@ func (c *Consumer) commitRecord(ctx context.Context, record Record) {
 	}
 }
 
-func (c *Consumer) wait(ctx context.Context) {
+func (c *Consumer) wait(ctx context.Context, attempt int) {
+	var delay time.Duration
+	if c.cfg.Backoff != nil {
+		delay = c.cfg.Backoff(attempt)
+	}
 	select {
-	case <-time.After(c.cfg.RetryDelay):
+	case <-time.After(delay):
 	case <-ctx.Done():
 	}
 }
@@ -113,4 +124,4 @@ type Processor interface {
 	Process(ctx context.Context, value []byte) error
 }
 
-type Config struct{ RetryDelay time.Duration }
+type Config struct{ Backoff func(int) time.Duration }

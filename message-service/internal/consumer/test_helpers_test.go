@@ -319,9 +319,39 @@ type fixture struct {
 	journal   *journal
 }
 
+// backoffLog stands in for the delay policy. It remembers the attempt numbers
+// that the consumer asked about, and answers with a short delay to keep the
+// tests fast.
+type backoffLog struct {
+	mu       sync.Mutex
+	attempts []int
+}
+
+func (b *backoffLog) Delay(attempt int) time.Duration {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.attempts = append(b.attempts, attempt)
+	return time.Millisecond
+}
+
+// Attempts returns the attempt numbers the consumer asked about, in order.
+func (b *backoffLog) Attempts() []int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.attempts)
+}
+
 // setup returns a consumer over fakes. Nothing is queued yet and every record
-// would succeed. retryDelay is how long the consumer waits before trying again.
+// would succeed. retryDelay is how long the consumer waits before every retry,
+// whatever the number of failures so far.
 func setup(t *testing.T, retryDelay time.Duration) *fixture {
+	t.Helper()
+
+	return setupWithConfig(t, consumer.Config{Backoff: func(int) time.Duration { return retryDelay }})
+}
+
+// setupWithConfig is setup for a test that needs its own consumer.Config.
+func setupWithConfig(t *testing.T, cfg consumer.Config) *fixture {
 	t.Helper()
 
 	j := &journal{}
@@ -330,7 +360,7 @@ func setup(t *testing.T, retryDelay time.Duration) *fixture {
 	dlq := &fakeDeadLetterer{journal: j}
 
 	return &fixture{
-		consumer:  consumer.New(source, proc, dlq, consumer.Config{RetryDelay: retryDelay}),
+		consumer:  consumer.New(source, proc, dlq, cfg),
 		source:    source,
 		processor: proc,
 		dlq:       dlq,
