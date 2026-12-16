@@ -114,8 +114,10 @@ func setup(t *testing.T) *fixture {
 	sqlDB.SetMaxOpenConns(1)
 	t.Cleanup(func() { _ = sqlDB.Close() })
 
+	// Production creates the schema with versioned migrations (goose). Tests
+	// use SQLite, so they create the table straight from the model instead.
+	require.NoError(t, db.AutoMigrate(&domain.ProcessedEvent{}))
 	repo := repository.NewRepository(db)
-	require.NoError(t, repo.Migrate())
 
 	userClient := &fakeUserClient{emails: map[uint]string{userID: userEmail}}
 	mail := &fakeMailer{}

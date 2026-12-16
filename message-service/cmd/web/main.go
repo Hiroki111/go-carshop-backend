@@ -13,6 +13,7 @@ import (
 	"github.com/Hiroki111/go-carshop-backend/message-service/internal/consumer"
 	"github.com/Hiroki111/go-carshop-backend/message-service/internal/kafkadlq"
 	"github.com/Hiroki111/go-carshop-backend/message-service/internal/kafkasource"
+	"github.com/Hiroki111/go-carshop-backend/message-service/internal/migrations"
 	"github.com/Hiroki111/go-carshop-backend/message-service/internal/processor"
 	"github.com/Hiroki111/go-carshop-backend/message-service/internal/repository"
 	"github.com/Hiroki111/go-carshop-backend/message-service/internal/serviceauth"
@@ -45,16 +46,20 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("open database connection: %w", err)
 	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		return fmt.Errorf("get database instance: %w", err)
+	}
 	defer func() {
-		if sqlDB, err := db.DB(); err == nil && sqlDB != nil {
+		if sqlDB != nil {
 			log.Println("Closing database connection...")
 			_ = sqlDB.Close()
 		}
 	}()
 
 	repo := repository.NewRepository(db)
-	if err := repo.Migrate(); err != nil {
-		return fmt.Errorf("migrate database: %w", err)
+	if err := migrations.Up(ctx, sqlDB); err != nil {
+		return err
 	}
 
 	tokens, err := serviceauth.NewClientCredentials(serviceauth.Config{
