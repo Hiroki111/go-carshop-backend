@@ -16,7 +16,7 @@ func (r *Repository) IsEventProcessed(eventId string) (bool, error) {
 	return len(events) > 0, nil
 }
 
-func (r *Repository) IsEventStale(orderId uint, occurredAt time.Time) (bool, error) {
+func (r *Repository) HasNewerEventBeenEmailed(orderId uint, occurredAt time.Time) (bool, error) {
 	var events []domain.ProcessedEvent
 
 	if err := r.db.

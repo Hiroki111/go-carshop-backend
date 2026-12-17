@@ -54,7 +54,7 @@ func (p *Processor) Process(ctx context.Context, value []byte) error {
 	}
 
 	if orderEvent.OccurredAt.IsZero() {
-		return fmt.Errorf("%w: event %s has no order ID", ErrPermanent, orderEvent.EventID)
+		return fmt.Errorf("%w: event %s has no occurred_at", ErrPermanent, orderEvent.EventID)
 	}
 
 	processed, err := p.repo.IsEventProcessed(orderEvent.EventID)
@@ -66,12 +66,12 @@ func (p *Processor) Process(ctx context.Context, value []byte) error {
 		return nil
 	}
 
-	stale, err := p.repo.IsEventStale(orderEvent.OrderID, orderEvent.OccurredAt)
+	emailSent, err := p.repo.HasNewerEventBeenEmailed(orderEvent.OrderID, orderEvent.OccurredAt)
 	if err != nil {
-		return fmt.Errorf("check whether event %s is stale: %w", orderEvent.EventID, err)
+		return fmt.Errorf("check whether a newer event of order %d was already emailed: event %s: %w", orderEvent.OrderID, orderEvent.EventID, err)
 	}
-	if stale {
-		log.Printf("event %s is stale, skipping it", orderEvent.EventID)
+	if emailSent {
+		log.Printf("a newer event of order %d was already emailed, skipping event %s", orderEvent.OrderID, orderEvent.EventID)
 		return nil
 	}
 
