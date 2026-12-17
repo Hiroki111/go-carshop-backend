@@ -137,3 +137,24 @@ func processedEventIDs(t *testing.T, db *gorm.DB) []string {
 	require.NoError(t, db.Model(&domain.ProcessedEvent{}).Order("event_id").Pluck("event_id", &ids).Error)
 	return ids
 }
+
+// processedRow is what the tests read back from the processed_events table. It
+// is declared here instead of reusing domain.ProcessedEvent, so a test that
+// checks the stored order_id and occurred_at fails on its own assertions
+// rather than stopping the whole package from compiling.
+type processedRow struct {
+	EventID    string
+	OrderID    uint
+	OccurredAt time.Time
+}
+
+func processedRows(t *testing.T, db *gorm.DB) []processedRow {
+	t.Helper()
+
+	var rows []processedRow
+	require.NoError(t, db.Table("processed_events").
+		Select("event_id", "order_id", "occurred_at").
+		Order("event_id").
+		Scan(&rows).Error)
+	return rows
+}

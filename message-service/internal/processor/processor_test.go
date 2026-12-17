@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/Hiroki111/go-carshop-backend/message-service/internal/mailer"
 	"github.com/Hiroki111/go-carshop-backend/message-service/internal/processor"
@@ -133,6 +134,8 @@ func TestProcess_PermanentFailure(t *testing.T) {
 		{testName: "missing event type", value: withChange(func(e *orderEvent) { e.EventType = "" })},
 		{testName: "missing event ID", value: withChange(func(e *orderEvent) { e.EventID = "" })},
 		{testName: "missing user ID", value: withChange(func(e *orderEvent) { e.UserID = 0 })},
+		{testName: "missing occurred_at", value: withChange(func(e *orderEvent) { e.OccurredAt = time.Time{} })},
+		{testName: "missing order ID", value: withChange(func(e *orderEvent) { e.OrderID = 0 })},
 	}
 
 	for _, test := range tests {
@@ -182,4 +185,105 @@ func TestProcess_UserServiceRejectsTheUserID(t *testing.T) {
 	require.Len(t, f.users.calls, 1)
 	require.Empty(t, f.mailer.sent)
 	require.Empty(t, processedEventIDs(t, f.db))
+}
+
+// The stale-event guard. An event is stale when an email was already sent for a
+// newer event of the same order. Sending the older one now would tell the
+// customer something that is no longer true.
+
+var firstEventAt = time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+
+// eventAt builds an event of the given order that happened at the given time.
+func eventAt(eventID, eventType string, orderID uint, occurredAt time.Time) orderEvent {
+	event := newEvent(eventID, eventType)
+	event.OrderID = orderID
+	event.OccurredAt = occurredAt
+	return event
+}
+
+// The customer cancelled, and the older "confirmed" event only arrives now (a
+// retry that finally went through, or a replay). Sending "thank you for your
+// order" after "your order is cancelled" would be wrong.
+func TestProcess_SkipsAnEventOlderThanOneAlreadySentForTheSameOrder(t *testing.T) {
+	f := setup(t)
+	cancelled := eventAt("event-2", eventCancelled, 10, firstEventAt.Add(time.Minute))
+	confirmed := eventAt("event-1", eventConfirmed, 10, firstEventAt)
+	require.NoError(t, f.processor.Process(context.Background(), encode(t, cancelled)))
+
+	err := f.processor.Process(context.Background(), encode(t, confirmed))
+
+	require.NoError(t, err, "a stale event is finished, not failed: retrying or dead-lettering it would help nobody")
+	require.Len(t, f.mailer.sent, 1, "only the newer event's email was sent")
+	require.Len(t, f.users.calls, 1, "a stale event is dropped before user-service is asked")
+	require.Equal(t, []string{"event-2"}, processedEventIDs(t, f.db), "a skipped event is not recorded as sent")
+}
+
+func TestProcess_SendsAnEventNewerThanOneAlreadySentForTheSameOrder(t *testing.T) {
+	f := setup(t)
+	confirmed := eventAt("event-1", eventConfirmed, 10, firstEventAt)
+	cancelled := eventAt("event-2", eventCancelled, 10, firstEventAt.Add(time.Minute))
+
+	require.NoError(t, f.processor.Process(context.Background(), encode(t, confirmed)))
+	require.NoError(t, f.processor.Process(context.Background(), encode(t, cancelled)))
+
+	require.Len(t, f.mailer.sent, 2)
+	require.Equal(t, []string{"event-1", "event-2"}, processedEventIDs(t, f.db))
+}
+
+// Two events with the same timestamp can't be ordered, so neither is called
+// stale. Skipping one of them could lose an email the customer should get.
+func TestProcess_AnEventAtTheSameTimeAsOneAlreadySentIsNotStale(t *testing.T) {
+	f := setup(t)
+	first := eventAt("event-1", eventConfirmed, 10, firstEventAt)
+	second := eventAt("event-2", eventCancelled, 10, firstEventAt)
+
+	require.NoError(t, f.processor.Process(context.Background(), encode(t, first)))
+	require.NoError(t, f.processor.Process(context.Background(), encode(t, second)))
+
+	require.Len(t, f.mailer.sent, 2)
+	require.Equal(t, []string{"event-1", "event-2"}, processedEventIDs(t, f.db))
+}
+
+// A newer event of order 11 says nothing about order 10.
+func TestProcess_AnEventOfAnotherOrderIsNeverStale(t *testing.T) {
+	f := setup(t)
+	otherOrder := eventAt("event-2", eventCancelled, 11, firstEventAt.Add(time.Minute))
+	thisOrder := eventAt("event-1", eventConfirmed, 10, firstEventAt)
+	require.NoError(t, f.processor.Process(context.Background(), encode(t, otherOrder)))
+
+	require.NoError(t, f.processor.Process(context.Background(), encode(t, thisOrder)))
+
+	require.Len(t, f.mailer.sent, 2)
+	require.Equal(t, []string{"event-1", "event-2"}, processedEventIDs(t, f.db))
+}
+
+// Only an email that was really sent makes an older event stale. A newer event
+// that failed for good sent nothing, so the customer still needs the older one.
+func TestProcess_ANewerEventThatSentNothingDoesNotMakeAnOlderOneStale(t *testing.T) {
+	f := setup(t)
+	f.users.err = userclient.ErrUserNotFound
+	cancelled := eventAt("event-2", eventCancelled, 10, firstEventAt.Add(time.Minute))
+	confirmed := eventAt("event-1", eventConfirmed, 10, firstEventAt)
+	require.ErrorIs(t, f.processor.Process(context.Background(), encode(t, cancelled)), processor.ErrPermanent)
+	f.users.err = nil
+
+	require.NoError(t, f.processor.Process(context.Background(), encode(t, confirmed)))
+
+	require.Len(t, f.mailer.sent, 1)
+	require.Equal(t, []string{"event-1"}, processedEventIDs(t, f.db))
+}
+
+// The guard can only work if the table remembers which order an email was
+// about and when the event happened.
+func TestProcess_RecordsTheOrderAndTheTimeOfTheEvent(t *testing.T) {
+	f := setup(t)
+	event := eventAt("event-1", eventConfirmed, 10, firstEventAt)
+
+	require.NoError(t, f.processor.Process(context.Background(), encode(t, event)))
+
+	rows := processedRows(t, f.db)
+	require.Len(t, rows, 1)
+	require.Equal(t, "event-1", rows[0].EventID)
+	require.Equal(t, uint(10), rows[0].OrderID)
+	require.True(t, firstEventAt.Equal(rows[0].OccurredAt), "stored %v, want %v", rows[0].OccurredAt, firstEventAt)
 }

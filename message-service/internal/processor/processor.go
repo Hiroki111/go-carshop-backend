@@ -49,12 +49,29 @@ func (p *Processor) Process(ctx context.Context, value []byte) error {
 		return fmt.Errorf("%w: event %s has no user ID", ErrPermanent, orderEvent.EventID)
 	}
 
+	if orderEvent.OrderID == 0 {
+		return fmt.Errorf("%w: event %s has no order ID", ErrPermanent, orderEvent.EventID)
+	}
+
+	if orderEvent.OccurredAt.IsZero() {
+		return fmt.Errorf("%w: event %s has no order ID", ErrPermanent, orderEvent.EventID)
+	}
+
 	processed, err := p.repo.IsEventProcessed(orderEvent.EventID)
 	if err != nil {
 		return fmt.Errorf("check whether event %s was processed: %w", orderEvent.EventID, err)
 	}
 	if processed {
 		log.Printf("event %s was already processed, skipping it", orderEvent.EventID)
+		return nil
+	}
+
+	stale, err := p.repo.IsEventStale(orderEvent.OrderID, orderEvent.OccurredAt)
+	if err != nil {
+		return fmt.Errorf("check whether event %s is stale: %w", orderEvent.EventID, err)
+	}
+	if stale {
+		log.Printf("event %s is stale, skipping it", orderEvent.EventID)
 		return nil
 	}
 
@@ -80,7 +97,7 @@ func (p *Processor) Process(ctx context.Context, value []byte) error {
 		return fmt.Errorf("event %s: send email: %w", orderEvent.EventID, err)
 	}
 
-	if err := p.repo.CreateProcessedEvent(orderEvent.EventID); err != nil {
+	if err := p.repo.CreateProcessedEvent(orderEvent.EventID, orderEvent.OrderID, orderEvent.OccurredAt); err != nil {
 		return fmt.Errorf("event %s: record it as processed: %w", orderEvent.EventID, err)
 	}
 
