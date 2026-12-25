@@ -2,4 +2,4 @@ package replay
 
 import "errors"
 
-var ErrCaughtUp = errors.New("All records in the source have been caught up.")
+var ErrCaughtUp = errors.New("caught up with the dead-letter topic")

@@ -2,6 +2,7 @@ package replay
 
 import (
 	"context"
+	"errors"
 
 	"github.com/Hiroki111/go-carshop-backend/message-service/internal/consumer"
 )
@@ -21,7 +22,7 @@ func Run(ctx context.Context, src Source, dst Publisher) (int, error) {
 	for ctx.Err() == nil {
 		record, pollErr := src.Poll(ctx)
 		if pollErr != nil {
-			if pollErr == ErrCaughtUp {
+			if errors.Is(pollErr, ErrCaughtUp) {
 				return publishedRecord, nil
 			}
 			return publishedRecord, pollErr

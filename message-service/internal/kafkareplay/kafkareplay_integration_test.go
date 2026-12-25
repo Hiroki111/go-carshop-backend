@@ -4,6 +4,8 @@ package kafkareplay_test
 
 import (
 	"context"
+	"crypto/rand"
+	"fmt"
 	"testing"
 
 	"github.com/Hiroki111/go-carshop-backend/message-service/internal/consumer"
@@ -91,6 +93,42 @@ func TestSource_StopsAfterTheDeadLettersThatWereThereWhenItStarted(t *testing.T)
 	require.Equal(t, []byte("value-1"), first.Value)
 	require.Equal(t, []byte("value-2"), second.Value)
 	require.ErrorIs(t, err, replay.ErrCaughtUp, "value-3 came after the start, so it is left for the next run")
+}
+
+// One PollFetches call doesn't return the whole topic. Kafka answers a fetch
+// with a limited amount of data (the client asks for at most 1 MiB per
+// partition, as far as I know franz-go's default), and a dead-letter topic can
+// hold much more than that after a long outage. "Caught up" must mean that the
+// source has handed out everything that was in the topic when it started, not
+// that the first answer ran out.
+//
+// So the topic needs more data than one answer holds. The values are random
+// bytes: Kafka compresses what producers send by default, and a repeated
+// character compresses to almost nothing, so 3 MB of it would still fit into
+// one answer. 3,000 records of 1 KB of random bytes are about 3 MB on the wire.
+func TestSource_HandsOutEveryDeadLetterEvenWhenThereAreMoreThanOneBatch(t *testing.T) {
+	const total = 3000
+	brokers := kafkatest.Brokers(t)
+	topic := kafkatest.NewTopic(t, brokers)
+	group := kafkatest.NewGroup(t, brokers)
+	records := make([]*kgo.Record, total)
+	for i := range records {
+		padding := make([]byte, 1000)
+		_, err := rand.Read(padding)
+		require.NoError(t, err)
+		records[i] = kafkatest.Record(fmt.Sprintf("key-%d", i), fmt.Sprintf("%d-%s", i, padding))
+	}
+	kafkatest.Produce(t, brokers, topic, records...)
+	src := newSource(t, brokers, group, topic)
+
+	for i := 0; i < total; i++ {
+		record, err := poll(t, src)
+		require.NoError(t, err, "dead letter %d of %d", i+1, total)
+		require.Equal(t, int64(i), record.Offset)
+	}
+	_, err := poll(t, src)
+
+	require.ErrorIs(t, err, replay.ErrCaughtUp)
 }
 
 func TestSource_AnEmptyTopicIsCaughtUpAtOnce(t *testing.T) {
