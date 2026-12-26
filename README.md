@@ -9,7 +9,8 @@
 - Make reserving a car concurrency-safe, so two customers cannot buy it. -> DONE
 - Make `POST /orders` safe to retry. A unique index already allows only one live (pending or confirmed) order per car. A retry by the same customer returns their original order, and completes it if it was still pending, instead of failing with 409. A car is one of a kind, so the car ID acts as the idempotency key. An explicit `Idempotency-Key` header would be needed if a customer could legitimately order the same thing twice. -> DONE
 - Allow car-service to release a car upon order cancellation. -> DONE
-- Use Kafka events such as order.created.
+- Use Kafka events such as order.created. -> DONE
+- Replay events that are dead-lettered in Kafka. -> DONE
 - Implement the transactional outbox pattern eventually, so saving an order and publishing its event remain reliable even during failures.
 - Make message-service idempotent, since Kafka consumers may receive messages more than once.
 - Introduce refresh tokens to user-service. When a user logs in, user-service creates an access token and a refresh token and saves the refresh token's hash in a refresh_tokens table with the user ID and an expiry. When the access token is expired, the UI sends the refresh token to POST /refresh-token. Then, user-service issues a new access token. This requires a refresh_tokens table, /login-user returning a refresh token, POST /refresh-token, POST /logout revoking an existing refresh token, and an access-token TTL of about 15 minutes.
@@ -19,9 +20,16 @@
 - Find out how to test that reserving a car is concurrency-safe end-to-end.
 - Refactor test cases that are duplicated.
 
+### Remaining Kafka issues:
+- Only one instance is safe to run. The orders topic has 3 partitions, so a second message-service instance could share the work. But records already buffered by the consumer can belong to a partition it just lost in a rebalance, and the fix (BlockRebalanceOnPoll in franz-go) isn't in yet. Running two instances to watch a rebalance would also be a good way to see what we only discussed in words.
+- One stuck message blocks the partition. A temporary failure is retried every 5 seconds forever. There is no backoff and no retry limit, so a long outage delays every later order. Fixes include exponential backoff or a retry topic.
+
+
 ## Future development plan
-- Introduce versioned DB migration and remove repo.Migrate() / GORM AutoMigrate()
+- Recondier using versions in outbox event payloads.
+- Update the login endpoint so that an email is used instead of a user name. Then, drop the uniqueness on user_name and adjust test cases if necessary.
 - payments, search, image storage, authentication, notifications, and a gateway
+- Introduce a reconciler for stuck orders and cars (e.g. If order-service crashes after saving the pending order, the order stays pending and still blocks the car for everyone else. Also, when an admin cancels an order while the car is being reserved, the code tries to release the car, and on failure it only logs a line (releaseCarOfCancelledOrder). A cancelled order can then leave its car reserved.)
 
 ## Local development
 
@@ -129,6 +137,119 @@ for i in $(seq 1 10); do
 done; wait
 ```
 
+### Testing Kafka client adaptors in message-service
+
+The Kafka adaptors in `message-service` (`kafkasource`, which reads the `orders` topic, and `kafkadlq`, which writes dead letters) can only be tested against a real Kafka broker. Their tests carry the build tag `integration`, so a plain `go test ./...` skips them.
+
+Make sure that Docker is running on your machine (Docker Desktop, in case you use it), then start Kafka from the repository root and wait until it is healthy:
+
+```bash
+docker compose up -d --wait kafka
+```
+
+Then run the tests:
+
+```bash
+cd message-service
+KAFKA_BROKERS=localhost:29092 go test -tags integration ./internal/kafkasource ./internal/kafkadlq -count=1 -v
+```
+
+`localhost:29092` is the broker's listener for programs running on your own machine; containers in the Compose project use `kafka:9092`. If `KAFKA_BROKERS` is not set, the tests that need Kafka are skipped, which `-v` shows as `SKIP`.
+
+Each test creates its own topic and consumer group with a unique name and deletes them when it finishes, so the `orders` topic and its consumers are not touched. The broker doesn't create topics automatically (`KAFKA_AUTO_CREATE_TOPICS_ENABLE` is `false` in `docker-compose.yaml`), which is why the tests create them; you don't need `kafka-init` to have run.
+
+### Trying message-service by hand
+
+This runs the whole flow: you publish an order event to Kafka, and message-service emails the customer.
+
+Before you start:
+
+- `message-service/.env` exists (copy `.env.example` if it doesn't). Its `OAUTH_CLIENT_SECRET` must equal `MESSAGE_SERVICE_CLIENT_SECRET` in `user-service/.env`.
+- You have a user in user-service. You need its ID for `user_id` below.
+
+Build and start message-service. Compose also starts what it depends on (its database, Kafka, user-service and Mailpit), and `kafka-init` creates the `orders` and `orders.dlq` topics:
+
+```bash
+docker compose up -d --build message-service
+```
+
+Define a small shell function that publishes one event. The message key is the order ID, so all events of one order go to the same partition and are read in the order they were written:
+
+```bash
+# usage: publish ORDER_ID USER_ID EVENT_TYPE OCCURRED_AT [EVENT_ID]
+publish() {
+  local event_id="${5:-$(uuidgen)}"
+  printf '%s|{"event_id":"%s","event_type":"%s","version":1,"occurred_at":"%s","order_id":%s,"user_id":%s,"car_id":99,"car_name":"test car","price_cents":100000}\n' \
+    "$1" "$event_id" "$3" "$4" "$1" "$2" \
+  | docker exec -i kafka /opt/kafka/bin/kafka-console-producer.sh \
+      --bootstrap-server kafka:9092 --topic orders \
+      --property parse.key=true --property 'key.separator=|'
+}
+
+publish 99 3 order.confirmed 2026-12-01T10:00:00Z
+```
+
+Things to know when you change the event:
+
+- `event_id` must be new every time. message-service treats a repeated ID as a duplicate and skips it without sending an email. The function generates a fresh one unless you pass a fifth argument.
+- `user_id` must exist in user-service. If it doesn't, the event goes to the dead-letter topic.
+- `event_type` is `order.confirmed` or `order.cancelled`. Any other value goes to the dead-letter topic.
+
+Then look at the result:
+
+```bash
+# the email: open Mailpit at http://localhost:8025
+docker compose logs -f message-service
+docker exec message-service-db psql -U message_service_user -d message_service \
+  -c 'select event_id, order_id, occurred_at from processed_events order by processed_at;'
+```
+
+To see the stale-event guard, publish two events of the same order with the newer one first. The customer gets only the cancellation email. The log says the confirmed event was skipped, and `processed_events` has no row for it:
+
+```bash
+publish 100 3 order.cancelled 2026-12-01T10:01:00Z
+publish 100 3 order.confirmed 2026-12-01T10:00:00Z
+```
+
+To see the dead-letter topic, run this. It prints every dead letter ever written (`--from-beginning`) and stops after 10 seconds without a new one:
+
+```bash
+docker exec kafka /opt/kafka/bin/kafka-console-consumer.sh \
+  --bootstrap-server kafka:9092 --topic orders.dlq --from-beginning --timeout-ms 10000 \
+  --property print.headers=true --property print.key=true
+```
+
+### Replaying dead letters
+
+A dead letter is an event that message-service could not process and parked on the `orders.dlq` topic, for example because its `user_id` did not exist in user-service at the time. After you fix the cause, `replay` copies the dead letters back to the `orders` topic, where message-service reads them again like any other event.
+
+Start Kafka if it isn't running, rebuild the image if the code changed, and run the command from the repository root:
+
+```bash
+docker compose up -d --wait kafka
+docker compose build message-service
+docker compose run --rm --no-deps --entrypoint ./replay message-service
+```
+
+`run` starts a one-off container from the message-service image. `--entrypoint ./replay` runs the `replay` program instead of the service, `--no-deps` stops Compose from starting the database, Mailpit and so on (replay only needs Kafka), and `--rm` removes the container when it finishes. The output ends with the number of dead letters copied:
+
+```
+dead letters replayed: 2
+```
+
+Without Docker, run it from `message-service` with `go run ./cmd/replay`. It reads `.env`, so `KAFKA_BROKERS=localhost:29092` is enough.
+
+How it behaves:
+
+- **It runs once and stops.** It copies the dead letters that were on `orders.dlq` when it started, then exits. Dead letters that arrive while it runs are left for the next run.
+- **It remembers where it stopped.** Progress is stored in the consumer group `message-service-replay`, so a second run copies only the dead letters added since the first. Nothing is deleted from `orders.dlq`; it stays as a log. To copy everything again, run it with another group, for example `docker compose run --rm --no-deps -e KAFKA_REPLAY_GROUP_ID=replay-2 --entrypoint ./replay message-service`.
+- **It copies the key and the value only.** The headers that explain why an event was dead-lettered are not copied.
+- **It is safe to repeat.** If a run stops half-way (the error message says after how many dead letters), run it again. A dead letter can be copied twice in rare cases, but message-service skips an event ID it has already processed, so the customer gets one email.
+- **It does not fix anything.** An event that still fails, such as one for a user who does not exist, is dead-lettered again as a new record, and the next replay picks it up. Fix the cause first.
+
+Settings, all optional: `KAFKA_TOPIC` (default `orders`), `KAFKA_DLQ_TOPIC` (default `orders.dlq`) and `KAFKA_REPLAY_GROUP_ID` (default `message-service-replay`). The two topics must be different.
+
+To check the result, watch `docker compose logs -f message-service` and Mailpit at http://localhost:8025.
 
 ## Note:
 
