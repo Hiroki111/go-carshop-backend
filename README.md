@@ -245,6 +245,7 @@ How it behaves:
 - **It remembers where it stopped.** Progress is stored in the consumer group `message-service-replay`, so a second run copies only the dead letters added since the first. Nothing is deleted from `orders.dlq`; it stays as a log. To copy everything again, run it with another group, for example `docker compose run --rm --no-deps -e KAFKA_REPLAY_GROUP_ID=replay-2 --entrypoint ./replay message-service`.
 - **It copies the key and the value only.** The headers that explain why an event was dead-lettered are not copied.
 - **It is safe to repeat.** If a run stops half-way (the error message says after how many dead letters), run it again. A dead letter can be copied twice in rare cases, but message-service skips an event ID it has already processed, so the customer gets one email.
+- **Dead letters expire.** `kafka-init` creates `orders.dlq` with `retention.ms=2592000000`, so Kafka deletes a dead letter 30 days after it was written (the default for a topic is 7 days). Replay them before then.
 - **It does not fix anything.** An event that still fails, such as one for a user who does not exist, is dead-lettered again as a new record, and the next replay picks it up. Fix the cause first.
 
 Settings, all optional: `KAFKA_TOPIC` (default `orders`), `KAFKA_DLQ_TOPIC` (default `orders.dlq`) and `KAFKA_REPLAY_GROUP_ID` (default `message-service-replay`). The two topics must be different.

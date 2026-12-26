@@ -219,11 +219,13 @@ services:
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
+        # Dead letters wait for a replay, so keep them 30 days instead of the default 7 (30 * 24 * 60 * 60 * 1000 = 2592000000 ms)
         set -e
         /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 \
           --create --if-not-exists --topic orders --partitions 3 --replication-factor 1
         /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 \
-          --create --if-not-exists --topic orders.dlq --partitions 1 --replication-factor 1
+          --create --if-not-exists --topic orders.dlq --partitions 1 --replication-factor 1 \
+          --config retention.ms=2592000000
 
   mailpit:
     image: axllent/mailpit:v1.32.0
