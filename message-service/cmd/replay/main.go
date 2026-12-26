@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -22,11 +21,10 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	var out bytes.Buffer
-	if err := run(ctx, os.LookupEnv, &out); err != nil {
+	if err := run(ctx, os.LookupEnv, os.Stdout); err != nil {
 		log.Fatal(err)
 	}
-	log.Println("message-service replay stopped")
+	log.Println("message-service replay finished")
 }
 
 func run(ctx context.Context, lookup func(string) (string, bool), out io.Writer) error {
@@ -40,19 +38,20 @@ func run(ctx context.Context, lookup func(string) (string, bool), out io.Writer)
 	if err != nil {
 		return fmt.Errorf("create kafka source for replay: %w", err)
 	}
+	defer src.Close()
 
 	publisher, err := kafkareplay.NewPublisher(cfg.KafkaBrokers, cfg.OrdersTopic)
 	if err != nil {
 		return fmt.Errorf("create kafka publisher for replay: %w", err)
 	}
+	defer publisher.Close()
 
-	replayCount, err := replay.Run(ctx, src, publisher)
+	n, err := replay.Run(ctx, src, publisher)
 	if err != nil {
-		return fmt.Errorf("replay failed: %w", err)
+		return fmt.Errorf("replay stopped after %d dead letters: %w", n, err)
 	}
 
-	feedback := fmt.Sprintf("dead letters replayed: %d", replayCount)
-	_, err = out.Write([]byte(feedback))
+	_, err = fmt.Fprintf(out, "dead letters replayed: %d", n)
 
 	return err
 }

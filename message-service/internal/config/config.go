@@ -1,7 +1,6 @@
 package config
 
 import (
-	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -90,25 +89,14 @@ type dbSetting struct {
 	required                   bool
 }
 
-type setting struct {
-	key      string
-	dest     *string
-	fallback string
-	required bool
-}
-
 func Load(lookup func(key string) (string, bool)) (Config, error) {
 	var cfg Config
 	var missingError MissingError
 	var invalidValues []string
 
 	value, _ := lookup("KAFKA_BROKERS")
-	for _, broker := range strings.Split(value, ",") {
-		trimmedBroker := strings.TrimSpace(broker)
-		if trimmedBroker != "" {
-			cfg.KafkaBrokers = append(cfg.KafkaBrokers, trimmedBroker)
-		}
-	}
+	cfg.KafkaBrokers = parseBrokers(value)
+
 	if len(cfg.KafkaBrokers) == 0 {
 		missingError.Names = append(missingError.Names, "KAFKA_BROKERS")
 	}
@@ -195,12 +183,4 @@ func Load(lookup func(key string) (string, bool)) (Config, error) {
 func isHTTPURL(urlString string) bool {
 	parsedURL, parsingErr := url.Parse(urlString)
 	return parsingErr == nil && parsedURL.Host != "" && (parsedURL.Scheme == "http" || parsedURL.Scheme == "https")
-}
-
-var ErrInvalid = errors.New("invalid value")
-
-type MissingError struct{ Names []string }
-
-func (e *MissingError) Error() string {
-	return fmt.Sprintf("missing settings: %s", strings.Join(e.Names, ", "))
 }

@@ -17,12 +17,7 @@ func LoadReplay(lookup func(string) (string, bool)) (ReplayConfig, error) {
 	var missingError MissingError
 
 	val, _ := lookup("KAFKA_BROKERS")
-	for _, broker := range strings.Split(val, ",") {
-		trimmedBroker := strings.TrimSpace(broker)
-		if trimmedBroker != "" {
-			cfg.KafkaBrokers = append(cfg.KafkaBrokers, trimmedBroker)
-		}
-	}
+	cfg.KafkaBrokers = parseBrokers(val)
 
 	if len(cfg.KafkaBrokers) == 0 {
 		missingError.Names = append(missingError.Names, "KAFKA_BROKERS")
@@ -60,7 +55,7 @@ func LoadReplay(lookup func(string) (string, bool)) (ReplayConfig, error) {
 	}
 
 	if cfg.OrdersTopic == cfg.DeadLetterTopic {
-		return ReplayConfig{}, fmt.Errorf("orders topic and dead letter topic must not be the same : %w", ErrInvalid)
+		return ReplayConfig{}, fmt.Errorf("%w: the orders topic and the dead-letter topic are both %q", ErrInvalid, cfg.OrdersTopic)
 	}
 
 	return cfg, nil
