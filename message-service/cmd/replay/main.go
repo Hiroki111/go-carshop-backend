@@ -51,7 +51,7 @@ func run(ctx context.Context, lookup func(string) (string, bool), out io.Writer)
 		return fmt.Errorf("replay stopped after %d dead letters: %w", n, err)
 	}
 
-	_, err = fmt.Fprintf(out, "dead letters replayed: %d", n)
+	_, err = fmt.Fprintf(out, "dead letters replayed: %d\n", n)
 
 	return err
 }
