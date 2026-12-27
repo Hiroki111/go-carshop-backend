@@ -22,7 +22,6 @@
 
 ### Remaining Kafka issues:
 - Only one instance is safe to run. The orders topic has 3 partitions, so a second message-service instance could share the work. But records already buffered by the consumer can belong to a partition it just lost in a rebalance, and the fix (BlockRebalanceOnPoll in franz-go) isn't in yet. Running two instances to watch a rebalance would also be a good way to see what we only discussed in words.
-- One stuck message blocks the partition. A temporary failure is retried every 5 seconds forever. There is no backoff and no retry limit, so a long outage delays every later order. Fixes include exponential backoff or a retry topic.
 
 
 ## Future development plan
@@ -216,7 +215,7 @@ To see the dead-letter topic, run this. It prints every dead letter ever written
 ```bash
 docker exec kafka /opt/kafka/bin/kafka-console-consumer.sh \
   --bootstrap-server kafka:9092 --topic orders.dlq --from-beginning --timeout-ms 10000 \
-  --property print.headers=true --property print.key=true
+  --formatter-property print.headers=true --formatter-property print.key=true
 ```
 
 ### Replaying dead letters
@@ -251,6 +250,42 @@ How it behaves:
 Settings, all optional: `KAFKA_TOPIC` (default `orders`), `KAFKA_DLQ_TOPIC` (default `orders.dlq`) and `KAFKA_REPLAY_GROUP_ID` (default `message-service-replay`). The two topics must be different.
 
 To check the result, watch `docker compose logs -f message-service` and Mailpit at http://localhost:8025.
+
+### Parked records
+
+A dead letter is an event that can never succeed as it is. A parked record is different: it failed for a reason that may pass, such as user-service or the mail server being down, and message-service gave up after `KAFKA_MAX_ATTEMPTS` attempts (default 5). Without a limit, one such record would hold up every later order on its partition for as long as the outage lasts. After the last failed attempt, message-service publishes the record to `orders.parked` and goes on with the next one. The `reason` header reads `gave up after 5 attempts: <last error>`.
+
+With the default backoff (5 seconds, doubling up to 60), the five attempts of one record take about 75 seconds.
+
+To see it, stop user-service, publish an event with the `publish` function from "Trying message-service by hand", and watch the log. You see four `Retrying...` lines, then nothing more for that record:
+
+```bash
+docker compose stop user-service
+publish 300 3 order.confirmed 2026-12-01T10:00:00Z
+docker compose logs -f message-service
+```
+
+After about 75 seconds, look at the parked record:
+
+```bash
+docker exec kafka /opt/kafka/bin/kafka-console-consumer.sh \
+  --bootstrap-server kafka:9092 --topic orders.parked --from-beginning --timeout-ms 10000 \
+  --formatter-property print.headers=true --formatter-property print.key=true
+```
+
+(The consumer ends with a `TimeoutException`. That is only `--timeout-ms` running out.) Then start user-service again with `docker compose start user-service`. Later events are processed as usual.
+
+Parked records are replayed with the same command as dead letters, pointed at the other topic. Fix the cause first, because each replayed record that fails again holds up its partition for another 75 seconds before it is parked again. Use a separate group, so its progress is kept apart from the dead-letter replays:
+
+```bash
+docker compose run --rm --no-deps \
+  -e KAFKA_DLQ_TOPIC=orders.parked -e KAFKA_REPLAY_GROUP_ID=message-service-replay-parked \
+  --entrypoint ./replay message-service
+```
+
+A parked record is replayed after the events that came behind it, so an order's events can arrive out of order. The check that skips a stale event (see "Trying message-service by hand") handles that.
+
+Settings: `KAFKA_MAX_ATTEMPTS` (default 5, at least 1) and `KAFKA_PARKING_TOPIC` (default `orders.parked`). The orders, dead-letter and parking topics must all be different. Like dead letters, parked records are deleted after 30 days.
 
 ## Note:
 
