@@ -45,7 +45,7 @@ func (c Config) String() string {
 
 func (c Config) GoString() string {
 	return fmt.Sprintf(
-		"config.Config{KafkaBrokers:%#v, OrdersTopic:%q, DeadLetterTopic:%q, ParkingTopic:%q, ConsumerGroup:%q, DatabaseDSN:%q, UserServiceURL:%q, OAuthClientID:%q, OAuthClientSecret:%q, SMTPAddr:%q, MailFrom:%q MaxAttempts:%d}",
+		"config.Config{KafkaBrokers:%#v, OrdersTopic:%q, DeadLetterTopic:%q, ParkingTopic:%q, ConsumerGroup:%q, DatabaseDSN:%q, UserServiceURL:%q, OAuthClientID:%q, OAuthClientSecret:%q, SMTPAddr:%q, MailFrom:%q, MaxAttempts:%d}",
 		c.KafkaBrokers,
 		c.OrdersTopic,
 		c.DeadLetterTopic,

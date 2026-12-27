@@ -138,7 +138,6 @@ type Processor interface {
 }
 
 type Config struct {
-	Backoff      func(attempt int) time.Duration
-	MaxAttempts  int
-	ParkingTopic string
+	Backoff     func(attempt int) time.Duration
+	MaxAttempts int
 }
