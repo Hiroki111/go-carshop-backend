@@ -18,7 +18,7 @@ type Consumer struct {
 	cfg    Config
 }
 
-func New(src Source, proc Processor, dlq DeadLetterer, parker DeadLetterer, cfg Config) *Consumer {
+func New(src Source, proc Processor, dlq, parker DeadLetterer, cfg Config) *Consumer {
 	return &Consumer{
 		src:    src,
 		proc:   proc,
@@ -56,7 +56,17 @@ func (c *Consumer) handle(ctx context.Context, record Record) {
 		}
 
 		if errors.Is(processErr, processor.ErrPermanent) {
-			if c.publishFailedRecord(ctx, record, processErr, c.dlq) {
+			if c.publishFailedRecord(ctx, record, processErr.Error(), c.dlq) {
+				c.commitRecord(ctx, record)
+			}
+			return
+		}
+
+		// attempt counts from 0, so this many attempts have failed so far.
+		failedAttempts := attempt + 1
+		if c.cfg.MaxAttempts > 0 && failedAttempts >= c.cfg.MaxAttempts {
+			reason := fmt.Sprintf("gave up after %d attempts: %v", failedAttempts, processErr)
+			if c.publishFailedRecord(ctx, record, reason, c.parker) {
 				c.commitRecord(ctx, record)
 			}
 			return
@@ -65,23 +75,15 @@ func (c *Consumer) handle(ctx context.Context, record Record) {
 		if ctx.Err() == nil {
 			log.Printf("Processing a message (Key:%v) failed. Retrying... Err: %v\n", string(record.Key), processErr)
 		}
-
+		c.wait(ctx, attempt)
 		attempt++
-		if c.cfg.MaxAttempts > 0 && attempt == c.cfg.MaxAttempts {
-			reason := fmt.Errorf("gave up after %d attempts: %s", c.cfg.MaxAttempts, processErr.Error())
-			if c.publishFailedRecord(ctx, record, reason, c.parker) {
-				c.commitRecord(ctx, record)
-			}
-			return
-		}
-		c.wait(ctx, attempt-1)
 	}
 }
 
-func (c *Consumer) publishFailedRecord(ctx context.Context, record Record, processErr error, publisher DeadLetterer) bool {
+func (c *Consumer) publishFailedRecord(ctx context.Context, record Record, reason string, publisher DeadLetterer) bool {
 	attempt := 0
 	for ctx.Err() == nil {
-		if publishErr := publisher.Publish(ctx, record.Key, record.Value, processErr.Error()); publishErr != nil {
+		if publishErr := publisher.Publish(ctx, record.Key, record.Value, reason); publishErr != nil {
 			if ctx.Err() == nil {
 				log.Printf("Failed to publish a failed record (Key:%v). Retrying... Err: %v\n", string(record.Key), publishErr)
 			}
