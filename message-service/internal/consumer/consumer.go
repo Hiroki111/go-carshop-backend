@@ -3,6 +3,7 @@ package consumer
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"time"
 
@@ -10,18 +11,20 @@ import (
 )
 
 type Consumer struct {
-	src  Source
-	proc Processor
-	dlq  DeadLetterer
-	cfg  Config
+	src    Source
+	proc   Processor
+	dlq    DeadLetterer
+	parker DeadLetterer
+	cfg    Config
 }
 
-func New(src Source, proc Processor, dlq DeadLetterer, cfg Config) *Consumer {
+func New(src Source, proc Processor, dlq DeadLetterer, parker DeadLetterer, cfg Config) *Consumer {
 	return &Consumer{
-		src:  src,
-		proc: proc,
-		dlq:  dlq,
-		cfg:  cfg,
+		src:    src,
+		proc:   proc,
+		dlq:    dlq,
+		parker: parker,
+		cfg:    cfg,
 	}
 }
 
@@ -53,7 +56,7 @@ func (c *Consumer) handle(ctx context.Context, record Record) {
 		}
 
 		if errors.Is(processErr, processor.ErrPermanent) {
-			if c.publishDeadLetter(ctx, record, processErr) {
+			if c.publishFailedRecord(ctx, record, processErr, c.dlq) {
 				c.commitRecord(ctx, record)
 			}
 			return
@@ -62,17 +65,25 @@ func (c *Consumer) handle(ctx context.Context, record Record) {
 		if ctx.Err() == nil {
 			log.Printf("Processing a message (Key:%v) failed. Retrying... Err: %v\n", string(record.Key), processErr)
 		}
-		c.wait(ctx, attempt)
+
 		attempt++
+		if c.cfg.MaxAttempts > 0 && attempt == c.cfg.MaxAttempts {
+			reason := fmt.Errorf("gave up after %d attempts: %s", c.cfg.MaxAttempts, processErr.Error())
+			if c.publishFailedRecord(ctx, record, reason, c.parker) {
+				c.commitRecord(ctx, record)
+			}
+			return
+		}
+		c.wait(ctx, attempt-1)
 	}
 }
 
-func (c *Consumer) publishDeadLetter(ctx context.Context, record Record, processErr error) bool {
+func (c *Consumer) publishFailedRecord(ctx context.Context, record Record, processErr error, publisher DeadLetterer) bool {
 	attempt := 0
 	for ctx.Err() == nil {
-		if dlqPublishErr := c.dlq.Publish(ctx, record.Key, record.Value, processErr.Error()); dlqPublishErr != nil {
+		if publishErr := publisher.Publish(ctx, record.Key, record.Value, processErr.Error()); publishErr != nil {
 			if ctx.Err() == nil {
-				log.Printf("Publishing a dead-letter failed (Key:%v). Retrying... Err: %v\n", string(record.Key), dlqPublishErr)
+				log.Printf("Failed to publish a failed record (Key:%v). Retrying... Err: %v\n", string(record.Key), publishErr)
 			}
 			c.wait(ctx, attempt)
 			attempt++
@@ -125,5 +136,7 @@ type Processor interface {
 }
 
 type Config struct {
-	Backoff func(attempt int) time.Duration
+	Backoff      func(attempt int) time.Duration
+	MaxAttempts  int
+	ParkingTopic string
 }

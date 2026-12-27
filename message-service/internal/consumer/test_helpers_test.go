@@ -23,8 +23,8 @@ var (
 // collaborators. The tests assert on it, because the order of "process",
 // "commit" and "dead-letter" is the whole point of the consumer.
 //
-// Entries look like "process event-1", "commit event-1" and
-// "dead-letter event-1". An attempt that failed gets " (failed)" appended.
+// Entries look like "process event-1", "commit event-1", "dead-letter event-1"
+// and "park event-1". An attempt that failed gets " (failed)" appended.
 type journal struct {
 	mu      sync.Mutex
 	entries []string
@@ -246,10 +246,14 @@ type deadLetter struct {
 	reason     string
 }
 
-// fakeDeadLetterer stands in for the dead-letter topic. Only messages that were
-// published successfully are kept in published.
+// fakeDeadLetterer stands in for a topic the consumer publishes to: the
+// dead-letter topic, and, with another label, the parking topic. Only messages
+// that were published successfully are kept in published.
 type fakeDeadLetterer struct {
 	journal *journal
+	// label is the word the journal uses for a publish to this topic, such as
+	// "dead-letter" or "park".
+	label string
 
 	mu        sync.Mutex
 	errs      []error
@@ -288,12 +292,12 @@ func (d *fakeDeadLetterer) Publish(ctx context.Context, key, value []byte, reaso
 		err := d.errs[0]
 		d.errs = d.errs[1:]
 		if err != nil {
-			d.journal.add("dead-letter %s (failed)", value)
+			d.journal.add("%s %s (failed)", d.label, value)
 			return err
 		}
 	}
 	d.published = append(d.published, deadLetter{key: key, value: value, reason: reason})
-	d.journal.add("dead-letter %s", value)
+	d.journal.add("%s %s", d.label, value)
 	if d.afterPublish != nil {
 		d.afterPublish()
 	}
@@ -316,6 +320,7 @@ type fixture struct {
 	source    *fakeSource
 	processor *fakeProcessor
 	dlq       *fakeDeadLetterer
+	parker    *fakeDeadLetterer
 	journal   *journal
 }
 
@@ -357,15 +362,29 @@ func setupWithConfig(t *testing.T, cfg consumer.Config) *fixture {
 	j := &journal{}
 	source := &fakeSource{journal: j}
 	proc := &fakeProcessor{journal: j}
-	dlq := &fakeDeadLetterer{journal: j}
+	dlq := &fakeDeadLetterer{journal: j, label: "dead-letter"}
+	parker := &fakeDeadLetterer{journal: j, label: "park"}
 
 	return &fixture{
-		consumer:  consumer.New(source, proc, dlq, cfg),
+		consumer:  consumer.New(source, proc, dlq, parker, cfg),
 		source:    source,
 		processor: proc,
 		dlq:       dlq,
+		parker:    parker,
 		journal:   j,
 	}
+}
+
+// setupWithMaxAttempts is setup for a test about the retry limit. The consumer
+// waits a millisecond before each retry and gives up on a record after
+// maxAttempts failed attempts.
+func setupWithMaxAttempts(t *testing.T, maxAttempts int) *fixture {
+	t.Helper()
+
+	return setupWithConfig(t, consumer.Config{
+		Backoff:     func(int) time.Duration { return time.Millisecond },
+		MaxAttempts: maxAttempts,
+	})
 }
 
 // waitFor blocks until the journal holds the entry at least n times.

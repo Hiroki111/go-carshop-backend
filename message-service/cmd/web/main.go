@@ -84,6 +84,12 @@ func run() error {
 	}
 	defer dlq.Close()
 
+	parker, err := kafkadlq.New(cfg.KafkaBrokers, cfg.ParkingTopic)
+	if err != nil {
+		return fmt.Errorf("open kafka parker publisher: %w", err)
+	}
+	defer dlq.Close()
+
 	src, err := kafkasource.New(cfg.KafkaBrokers, cfg.ConsumerGroup, cfg.OrdersTopic)
 	if err != nil {
 		return fmt.Errorf("open kafka source consumer: %w", err)
@@ -91,8 +97,12 @@ func run() error {
 	defer src.Close()
 
 	c := consumer.New(
-		src, proc, dlq,
-		consumer.Config{Backoff: consumer.ExponentialBackoff(5*time.Second, time.Minute)},
+		src, proc, dlq, parker,
+		consumer.Config{
+			Backoff:      consumer.ExponentialBackoff(5*time.Second, time.Minute),
+			ParkingTopic: cfg.ParkingTopic,
+			MaxAttempts:  cfg.MaxAttempts,
+		},
 	)
 	log.Println("running")
 

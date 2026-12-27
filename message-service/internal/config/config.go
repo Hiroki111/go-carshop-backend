@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"strconv"
 	"strings"
 )
 
@@ -13,6 +14,7 @@ type Config struct {
 	KafkaBrokers      []string
 	OrdersTopic       string
 	DeadLetterTopic   string
+	ParkingTopic      string
 	ConsumerGroup     string
 	DatabaseDSN       string
 	UserServiceURL    string
@@ -20,14 +22,16 @@ type Config struct {
 	OAuthClientSecret string
 	SMTPAddr          string
 	MailFrom          string
+	MaxAttempts       int
 }
 
 func (c Config) String() string {
 	return fmt.Sprintf(
-		"{KafkaBrokers:%v OrdersTopic:%q DeadLetterTopic:%q ConsumerGroup:%q DatabaseDSN:%q UserServiceURL:%q OAuthClientID:%q OAuthClientSecret:%q SMTPAddr:%q MailFrom:%q}",
+		"{KafkaBrokers:%v OrdersTopic:%q DeadLetterTopic:%q ParkingTopic:%q ConsumerGroup:%q DatabaseDSN:%q UserServiceURL:%q OAuthClientID:%q OAuthClientSecret:%q SMTPAddr:%q MailFrom:%q MaxAttempts:%d}",
 		c.KafkaBrokers,
 		c.OrdersTopic,
 		c.DeadLetterTopic,
+		c.ParkingTopic,
 		c.ConsumerGroup,
 		sanitizeDSN(c.DatabaseDSN),
 		c.UserServiceURL,
@@ -35,15 +39,17 @@ func (c Config) String() string {
 		redacted,
 		c.SMTPAddr,
 		c.MailFrom,
+		c.MaxAttempts,
 	)
 }
 
 func (c Config) GoString() string {
 	return fmt.Sprintf(
-		"config.Config{KafkaBrokers:%#v, OrdersTopic:%q, DeadLetterTopic:%q, ConsumerGroup:%q, DatabaseDSN:%q, UserServiceURL:%q, OAuthClientID:%q, OAuthClientSecret:%q, SMTPAddr:%q, MailFrom:%q}",
+		"config.Config{KafkaBrokers:%#v, OrdersTopic:%q, DeadLetterTopic:%q, ParkingTopic:%q, ConsumerGroup:%q, DatabaseDSN:%q, UserServiceURL:%q, OAuthClientID:%q, OAuthClientSecret:%q, SMTPAddr:%q, MailFrom:%q MaxAttempts:%d}",
 		c.KafkaBrokers,
 		c.OrdersTopic,
 		c.DeadLetterTopic,
+		c.ParkingTopic,
 		c.ConsumerGroup,
 		sanitizeDSN(c.DatabaseDSN),
 		c.UserServiceURL,
@@ -51,6 +57,7 @@ func (c Config) GoString() string {
 		redacted,
 		c.SMTPAddr,
 		c.MailFrom,
+		c.MaxAttempts,
 	)
 }
 
@@ -145,6 +152,7 @@ func Load(lookup func(key string) (string, bool)) (Config, error) {
 		{key: "MAIL_FROM", dest: &cfg.MailFrom, required: true},
 		{key: "KAFKA_TOPIC", dest: &cfg.OrdersTopic, fallback: "orders"},
 		{key: "KAFKA_DLQ_TOPIC", dest: &cfg.DeadLetterTopic, fallback: "orders.dlq"},
+		{key: "KAFKA_PARKING_TOPIC", dest: &cfg.ParkingTopic, fallback: "orders.parked"},
 		{key: "KAFKA_GROUP_ID", dest: &cfg.ConsumerGroup, fallback: "message-service"},
 	}
 	for _, s := range settings {
@@ -169,6 +177,29 @@ func Load(lookup func(key string) (string, bool)) (Config, error) {
 		invalidValues = append(invalidValues, fmt.Sprintf("SMTP_ADDR must contain a host and a port, got %q", value))
 	} else {
 		cfg.SMTPAddr = value
+	}
+
+	value, _ = lookup("KAFKA_MAX_ATTEMPTS")
+	value = strings.TrimSpace(value)
+	maxAttempts, conversionErr := strconv.Atoi(value)
+	if value == "" {
+		cfg.MaxAttempts = 5
+	} else if conversionErr != nil || maxAttempts <= 0 {
+		invalidValues = append(invalidValues, fmt.Sprintf("KAFKA_MAX_ATTEMPTS must contain an integer larger than 0, got %q", value))
+	} else {
+		cfg.MaxAttempts = maxAttempts
+	}
+
+	if cfg.OrdersTopic == cfg.ParkingTopic {
+		invalidValues = append(invalidValues, "KAFKA_TOPIC and KAFKA_PARKING_TOPIC must not contain the same value")
+	}
+
+	if cfg.DeadLetterTopic == cfg.ParkingTopic {
+		invalidValues = append(invalidValues, "KAFKA_DLQ_TOPIC and KAFKA_PARKING_TOPIC must not contain the same value")
+	}
+
+	if cfg.OrdersTopic == cfg.DeadLetterTopic {
+		invalidValues = append(invalidValues, "KAFKA_TOPIC and KAFKA_DLQ_TOPIC must not contain the same value")
 	}
 
 	if len(missingError.Names) != 0 {
