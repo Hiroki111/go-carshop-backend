@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"time"
 
 	"github.com/Hiroki111/go-carshop-backend/message-service/internal/consumer"
 	"github.com/twmb/franz-go/pkg/kgo"
@@ -13,13 +14,25 @@ import (
 // Source reads one Kafka topic as a member of a consumer group and hands the
 // records out one at a time. It implements consumer.Source.
 //
+// A record is in hand from the moment Poll returns it until the next call of
+// Poll or Close. While a record is in hand, the group cannot rebalance, so a
+// partition never moves to another instance while this one is still working on
+// a record of it. The caller must therefore finish with a record, and commit it,
+// before it calls Poll again.
+//
 // Poll and Commit are for a single goroutine, the consumer loop. Nothing in a
 // Source is locked, and a second goroutine polling it would take records away
 // from the loop and break their order. Close may be called from anywhere.
 type Source struct {
-	client  *kgo.Client
-	records []consumer.Record
+	client *kgo.Client
 }
+
+// rebalanceTimeout is how long Kafka waits for a member to take part in a
+// rebalance before it removes the member from the group. A member that holds a
+// record cannot take part, so this must be longer than the longest time the
+// consumer can spend on one record: the waits between its MaxAttempts attempts
+// (75 seconds with the backoff of 5 seconds, doubling, and 5 attempts).
+const rebalanceTimeout = 2 * time.Minute
 
 // New creates the Kafka client. It doesn't connect yet: connecting and joining
 // the group happen on the first Poll, so the service can start while Kafka is
@@ -32,6 +45,8 @@ func New(brokers []string, group, topic string) (*Source, error) {
 		kgo.ConsumeTopics(topic),
 		kgo.DisableAutoCommit(),
 		kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()),
+		kgo.BlockRebalanceOnPoll(),
+		kgo.RebalanceTimeout(rebalanceTimeout),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("create kafka client: %w", err)
@@ -42,57 +57,40 @@ func New(brokers []string, group, topic string) (*Source, error) {
 	return source, nil
 }
 
-// Poll returns the next record, waiting until there is one or ctx ends. Records
-// are fetched in batches and kept until they are handed out. When ctx ends, the
+// Poll returns the next record, waiting until there is one or ctx ends. It first
+// lets a rebalance go ahead, which is why the previous record must be done, and
+// committed, by now. Kafka's client fetches records in batches in the
+// background, and Poll takes them from it one at a time. When ctx ends, the
 // error wraps ctx.Err().
 func (s *Source) Poll(ctx context.Context) (consumer.Record, error) {
-	if ctx.Err() != nil {
-		return consumer.Record{}, ctx.Err()
-	}
+	s.client.AllowRebalance()
 
-	for len(s.records) == 0 {
+	for {
+		fetches := s.client.PollRecords(ctx, 1)
 		if err := ctx.Err(); err != nil {
-			return consumer.Record{}, err
+			return consumer.Record{}, fmt.Errorf("ctx done when polling records: %w", err)
 		}
-		if err := s.refillRecords(ctx); err != nil {
-			return consumer.Record{}, err
+
+		fetchErrors := fetches.Errors()
+		for _, fetchErr := range fetchErrors {
+			log.Printf("error returned when polling records (topic %q, partition %d). Err: %v\n",
+				fetchErr.Topic, fetchErr.Partition, fetchErr.Err)
+		}
+
+		if records := fetches.Records(); len(records) > 0 {
+			return consumer.Record{
+				Key:       records[0].Key,
+				Value:     records[0].Value,
+				Topic:     records[0].Topic,
+				Partition: records[0].Partition,
+				Offset:    records[0].Offset,
+				Handle:    records[0],
+			}, nil
+		}
+		if len(fetchErrors) > 0 {
+			return consumer.Record{}, fetchErrors[0].Err
 		}
 	}
-
-	record := s.records[0]
-	s.records = s.records[1:]
-	return record, nil
-}
-
-func (s *Source) refillRecords(ctx context.Context) error {
-	fetches := s.client.PollFetches(ctx)
-
-	for _, record := range fetches.Records() {
-		s.records = append(s.records, consumer.Record{
-			Key:       record.Key,
-			Value:     record.Value,
-			Topic:     record.Topic,
-			Partition: record.Partition,
-			Offset:    record.Offset,
-			Handle:    record,
-		})
-	}
-
-	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("ctx done when polling records: %w", err)
-	}
-
-	fetchErrors := fetches.Errors()
-
-	for _, err := range fetchErrors {
-		log.Printf("error returned when polling records. Err:%v\n", err)
-	}
-
-	if len(s.records) == 0 && len(fetchErrors) > 0 {
-		return fetchErrors[0].Err
-	}
-
-	return nil
 }
 
 // Commit marks r, and every earlier record of its partition, as done for the
@@ -109,5 +107,5 @@ func (s *Source) Commit(ctx context.Context, r consumer.Record) error {
 // Close leaves the group and releases the connections. It may be called more
 // than once.
 func (s *Source) Close() {
-	s.client.Close()
+	s.client.CloseAllowingRebalance()
 }

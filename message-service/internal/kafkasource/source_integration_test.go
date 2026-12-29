@@ -13,15 +13,16 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// newSource creates a source and closes it when the test ends. A test that needs
-// to restart the consumer closes the first source itself, which is fine: Close
-// can be called twice.
+// newSource creates a source and closes it when the test ends, failing the test
+// if that takes too long: a source that cannot leave its group would otherwise
+// hang the whole test run. A test that needs to restart the consumer closes the
+// first source itself, which is fine: Close can be called twice.
 func newSource(t *testing.T, brokers []string, group, topic string) *kafkasource.Source {
 	t.Helper()
 
 	src, err := kafkasource.New(brokers, group, topic)
 	require.NoError(t, err)
-	t.Cleanup(src.Close)
+	t.Cleanup(func() { closeWithin(t, src, kafkatest.Timeout) })
 	return src
 }
 
@@ -125,7 +126,7 @@ func TestSource_ContinuesAfterTheLastCommittedRecord(t *testing.T) {
 	first := newSource(t, brokers, group, topic)
 
 	commit(t, first, pollOne(t, first))
-	first.Close()
+	closeWithin(t, first, kafkatest.Timeout)
 	second := newSource(t, brokers, group, topic)
 
 	record := pollOne(t, second)
@@ -143,7 +144,7 @@ func TestSource_HandsOutAnUncommittedRecordAgainAfterARestart(t *testing.T) {
 	first := newSource(t, brokers, group, topic)
 
 	require.Equal(t, []byte("value-1"), pollOne(t, first).Value) // handed out, never committed
-	first.Close()
+	closeWithin(t, first, kafkatest.Timeout)
 	second := newSource(t, brokers, group, topic)
 
 	record := pollOne(t, second)
@@ -167,7 +168,7 @@ func TestSource_CommittingARecordCoversTheOnesBeforeIt(t *testing.T) {
 
 	pollOne(t, first) // record 1: not committed
 	commit(t, first, pollOne(t, first))
-	first.Close()
+	closeWithin(t, first, kafkatest.Timeout)
 	second := newSource(t, brokers, group, topic)
 
 	record := pollOne(t, second)

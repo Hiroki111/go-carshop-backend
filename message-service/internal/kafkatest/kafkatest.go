@@ -51,12 +51,21 @@ func unique(prefix string) string {
 func NewTopic(t *testing.T, brokers []string) string {
 	t.Helper()
 
+	return NewTopicWithPartitions(t, brokers, 1)
+}
+
+// NewTopicWithPartitions is NewTopic for a test that needs several partitions,
+// such as one with two consumers that share a topic. Only the records of one
+// partition are in order.
+func NewTopicWithPartitions(t *testing.T, brokers []string, partitions int32) string {
+	t.Helper()
+
 	topic := unique("it-topic")
 	adm := admin(t, brokers)
 
 	ctx, cancel := context.WithTimeout(context.Background(), Timeout)
 	defer cancel()
-	_, err := adm.CreateTopic(ctx, 1, 1, nil, topic)
+	_, err := adm.CreateTopic(ctx, partitions, 1, nil, topic)
 	require.NoError(t, err, "create the topic %s", topic)
 
 	t.Cleanup(func() {
@@ -113,6 +122,48 @@ func Produce(t *testing.T, brokers []string, topic string, records ...*kgo.Recor
 	ctx, cancel := context.WithTimeout(context.Background(), Timeout)
 	defer cancel()
 	require.NoError(t, client.ProduceSync(ctx, records...).FirstErr(), "produce to %s", topic)
+}
+
+// ProduceTo is Produce for a test that decides which partition each record goes
+// to, instead of leaving it to the hash of the key.
+func ProduceTo(t *testing.T, brokers []string, topic string, partition int32, records ...*kgo.Record) {
+	t.Helper()
+
+	client, err := kgo.NewClient(
+		kgo.SeedBrokers(brokers...),
+		kgo.RecordPartitioner(kgo.ManualPartitioner()),
+	)
+	require.NoError(t, err)
+	defer client.Close()
+
+	for _, record := range records {
+		record.Topic = topic
+		record.Partition = partition
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), Timeout)
+	defer cancel()
+	require.NoError(t, client.ProduceSync(ctx, records...).FirstErr(), "produce to %s, partition %d", topic, partition)
+}
+
+// WaitForMembers blocks until the group has exactly n members and is not in the
+// middle of a rebalance, so that every member has its partitions.
+func WaitForMembers(t *testing.T, brokers []string, group string, n int) {
+	t.Helper()
+
+	adm := admin(t, brokers)
+	var last string
+	require.Eventually(t, func() bool {
+		ctx, cancel := context.WithTimeout(context.Background(), Timeout)
+		defer cancel()
+		groups, err := adm.DescribeGroups(ctx, group)
+		if err != nil {
+			last = err.Error()
+			return false
+		}
+		described := groups[group]
+		last = fmt.Sprintf("state %s, %d members", described.State, len(described.Members))
+		return described.Err == nil && described.State == "Stable" && len(described.Members) == n
+	}, Timeout, 100*time.Millisecond, "waiting for %d members in %s; last seen: %s", n, group, last)
 }
 
 // ReadAll reads the topic from its first record, without a consumer group, until
