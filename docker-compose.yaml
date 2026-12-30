@@ -180,6 +180,12 @@ services:
   #   - containers in this Compose project use kafka:9092
   #   - programs started on your own machine use localhost:29092
   # The controller listener is only used by the broker itself.
+  # Local setup only: ONE broker, replication factor 1, and no volume, so every
+  # record exists only in this container. If the broker's data is lost (the
+  # container is removed, e.g. by `docker compose down`, or the disk fails), all
+  # its records are gone for good, because no other copy exists. A broker that
+  # only stops and starts again keeps them. Production would run 3 or more
+  # brokers with replication factor 3 and min.insync.replicas 2.
   kafka:
     image: apache/kafka:4.2.2
     container_name: kafka
