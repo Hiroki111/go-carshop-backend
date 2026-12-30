@@ -22,6 +22,7 @@
 
 ## Future development plan
 - Recondier using versions in outbox event payloads.
+- Add metrics for the outbox relay so that a relay that falls behind, or stops, is noticed. The main one is the age of the oldest unpublished event in `outbox_events` (a gauge): it stays near zero while the relay keeps up, and grows while Kafka is down, the relay is stuck on one event, or no instance holds the relay's lock. Add the number of unpublished events and the number of parked ones, and alert when the oldest event is older than, say, a minute. This fits together with structured logging, health endpoints and tracing, and the Prometheus and Grafana setup.
 - Update the login endpoint so that an email is used instead of a user name. Then, drop the uniqueness on user_name and adjust test cases if necessary.
 - payments, search, image storage, authentication, notifications, and a gateway
 - Introduce a reconciler for stuck orders and cars (e.g. If order-service crashes after saving the pending order, the order stays pending and still blocks the car for everyone else. Also, when an admin cancels an order while the car is being reserved, the code tries to release the car, and on failure it only logs a line (releaseCarOfCancelledOrder). A cancelled order can then leave its car reserved.)
