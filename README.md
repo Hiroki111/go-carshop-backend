@@ -20,10 +20,6 @@
 - Find out how to test that reserving a car is concurrency-safe end-to-end.
 - Refactor test cases that are duplicated.
 
-### Remaining Kafka issues:
-- Only one instance is safe to run. The orders topic has 3 partitions, so a second message-service instance could share the work. But records already buffered by the consumer can belong to a partition it just lost in a rebalance, and the fix (BlockRebalanceOnPoll in franz-go) isn't in yet. Running two instances to watch a rebalance would also be a good way to see what we only discussed in words.
-
-
 ## Future development plan
 - Recondier using versions in outbox event payloads.
 - Update the login endpoint so that an email is used instead of a user name. Then, drop the uniqueness on user_name and adjust test cases if necessary.
