@@ -1,0 +1,7 @@
+{
+  "go.testTags": "integration",
+  "go.testEnvFile": "${workspaceFolder}/.env.test",
+  "gopls": {
+    "build.buildFlags": ["-tags=integration"]
+  }
+}

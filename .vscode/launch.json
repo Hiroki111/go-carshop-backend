@@ -1,0 +1,15 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Debug one pglock test",
+      "type": "go",
+      "request": "launch",
+      "mode": "test",
+      "program": "${workspaceFolder}/order-service/internal/pglock",
+      "buildFlags": "-tags=integration",
+      "envFile": "${workspaceFolder}/order-service/.env.test",
+      "args": ["-test.run", "^TestTryAcquire_AskingAgainWhileHoldingDoesNotStackTheLock$", "-test.v"]
+    }
+  ]
+}

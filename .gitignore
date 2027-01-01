@@ -1,4 +1,5 @@
 **/.env
+**/.env.test
 
 go.work
 go.work.sum

@@ -16,6 +16,7 @@ import (
 	"github.com/Hiroki111/go-carshop-backend/order-service/internal/handler"
 	"github.com/Hiroki111/go-carshop-backend/order-service/internal/kafkapublisher"
 	"github.com/Hiroki111/go-carshop-backend/order-service/internal/outbox"
+	"github.com/Hiroki111/go-carshop-backend/order-service/internal/pglock"
 	"github.com/Hiroki111/go-carshop-backend/order-service/internal/repository"
 	"github.com/Hiroki111/go-carshop-backend/order-service/internal/service"
 	"github.com/Hiroki111/go-carshop-backend/order-service/internal/serviceauth"
@@ -95,7 +96,15 @@ func main() {
 	// The relay sends the events that orders record in the outbox table to
 	// Kafka. It runs next to the server and is stopped before the publisher
 	// and the database are closed.
-	relay := outbox.NewRelay(repo, publisher, outbox.Config{})
+	sqlDB, err := db.DB()
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	// TODO: Replace this value with the proper one
+	lockKey := int64(1)
+	lock := pglock.New(sqlDB, lockKey)
+	relay := outbox.NewRelay(repo, publisher, outbox.Config{Lock: lock})
 	relayCtx, stopRelay := context.WithCancel(context.Background())
 	relayDone := make(chan struct{})
 	go func() {
