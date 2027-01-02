@@ -27,8 +27,13 @@ type Relay struct {
 }
 
 type Lock interface {
-	// TryAcquire reports whether this instance holds the lock after the call.
-	// It never waits. Called again while held, it checks the lock is still held.
+	// TryAcquire tries to take the lock without waiting, and reports whether this
+	// instance holds it afterwards.
+	//
+	// The relay calls it on every round, including while it is the holder. Then
+	// it must not take the lock again. It must check that the lock is really still
+	// held, because it can be lost without notice, for example when the database
+	// connection drops. If the lock was lost, it reports false.
 	TryAcquire(ctx context.Context) (bool, error)
 	// Release gives the lock up, if held.
 	Release(ctx context.Context) error
@@ -82,8 +87,9 @@ func (r *Relay) Run(ctx context.Context) error {
 			defer cancel()
 			if r.cfg.Lock != nil {
 				releaseErr := r.cfg.Lock.Release(releaseCtx)
-				log.Printf("error while releasing the lock: %v", releaseErr)
-				return releaseErr
+				if releaseErr != nil {
+					log.Printf("error while releasing the lock: %v", releaseErr)
+				}
 			}
 			return nil
 		case <-time.After(r.cfg.PollInterval):
