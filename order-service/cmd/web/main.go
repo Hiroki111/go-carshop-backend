@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"log"
 	"net/http"
@@ -26,9 +27,10 @@ import (
 )
 
 const (
-	portNumber                 = ":8081"
-	ordersTopic                = "orders"
-	initialProductListCacheTTL = 30 * time.Minute
+	portNumber  = ":8081"
+	ordersTopic = "orders"
+	// The ASCII bytes of "outbox". All instances of order-service must use the same key.
+	outboxRelayLockKey int64 = 0x6F7574626F78
 )
 
 // @title           Go Backend Example API
@@ -101,10 +103,7 @@ func main() {
 		log.Fatal(err)
 	}
 
-	// TODO: Replace this value with the proper one
-	lockKey := int64(1)
-	lock := pglock.New(sqlDB, lockKey)
-	relay := outbox.NewRelay(repo, publisher, outbox.Config{Lock: lock})
+	relay := newOutboxRelay(repo, publisher, sqlDB, outbox.Config{})
 	relayCtx, stopRelay := context.WithCancel(context.Background())
 	relayDone := make(chan struct{})
 	go func() {
@@ -146,9 +145,11 @@ func main() {
 	// 3. Stop the relay (it uses the publisher and the database), then the
 	// publisher
 	stopRelay()
+	relayWait, cancelWait := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancelWait()
 	select {
 	case <-relayDone:
-	case <-ctx.Done():
+	case <-relayWait.Done():
 		log.Printf("outbox relay did not stop in time")
 	}
 	publisher.Close()
@@ -217,6 +218,15 @@ func newPostgresDB() (*gorm.DB, error) {
 		getEnv("DB_TIMEZONE"),
 	)
 	return gorm.Open(postgres.Open(dsn), &gorm.Config{TranslateError: true})
+}
+
+// newOutboxRelay builds the relay with the Postgres lock, so that only one
+// instance sends at a time. It is a function of its own, instead of a line in
+// main, so that tests can build the relay exactly as main does and change only
+// the polling settings.
+func newOutboxRelay(repo *repository.Repository, publisher outbox.Publisher, sqlDB *sql.DB, cfg outbox.Config) *outbox.Relay {
+	cfg.Lock = pglock.New(sqlDB, outboxRelayLockKey)
+	return outbox.NewRelay(repo, publisher, cfg)
 }
 
 func getEnv(key string) string {
